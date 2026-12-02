@@ -82,9 +82,13 @@ homebrew_casks:
     # Strip that on install — the same thing a `curl`/`scp` transfer avoids entirely — so
     # `brew install warren` gives a binary that just runs. Proper fix is an Apple Developer
     # ID and notarisation.
+    #
+    # `install_steps` (Homebrew's declarative postflight steps), not the free-form Ruby `install`
+    # hook: goreleaser deprecated that in v2.19 after Homebrew deprecated `postflight`, and
+    # `goreleaser check` failing on it is what left v1.5.4 tagged with no release.
     hooks:
       post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/warren"]
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/warren"]
           end

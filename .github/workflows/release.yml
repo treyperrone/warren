@@ -99,3 +99,11 @@ jobs:
             dist/*.zip
             dist/checksums.txt
           retention-days: 7
+
+  # Opens or updates a `ci-failure` issue so a failed run notifies the owner. See ci-failure-issue.yml.
+  alert:
+    needs: [checks, release]
+    if: failure()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/ci-failure-issue.yml

@@ -105,3 +105,11 @@ jobs:
           # instead of doing a snapshot dry run.
           gh workflow run release.yml --ref "$TAG"
           echo "dispatched release.yml for $TAG"
+
+  # Opens or updates a `ci-failure` issue so a failed run notifies the owner. See ci-failure-issue.yml.
+  alert:
+    needs: [tag]
+    if: failure()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/ci-failure-issue.yml
