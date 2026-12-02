@@ -40,7 +40,7 @@ jobs:
             || echo "::warning::could not create or update the ci-failure label"
           export TITLE="CI failure: $WORKFLOW"
           # shellcheck disable=SC2016 # the backticks are Markdown, not command substitution
-          body="$(printf '**%s** failed or was cancelled.\n\n- Run: %s\n- Ref: `%s` (%s)\n- Commit: %s\n\nFor a failure, the reason is in the run log (look for the red ::error annotation). For a cancel, check whether a job never got a runner (\"not acquired by Runner\") or the run was cancelled by hand. Close this issue once it is fixed; the next failure opens a new one.' \
+          body="$(printf '**%s** failed or was cancelled.\n\n- Run: %s\n- Ref: `%s` (%s)\n- Commit: %s\n\nFor a failure, the reason is in the run log (look for the red ::error annotation). For a cancel, check whether a job never got a runner ("not acquired by Runner") or the run was cancelled by hand. Close this issue once it is fixed; the next failure opens a new one.' \
             "$WORKFLOW" "$RUN_URL" "$REF" "$EVENT" "$SHA")"
           # Match the exact title: one open issue per workflow.
           # No --label filter, so an unlabelled issue from the fallback below is still found; jq's
