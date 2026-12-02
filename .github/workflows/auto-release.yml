@@ -107,9 +107,12 @@ jobs:
           echo "dispatched release.yml for $TAG"
 
   # Opens or updates a `ci-failure` issue so a failed run notifies the owner. See ci-failure-issue.yml.
+  # Cancelled counts too: failure() is false when a needed job was cancelled, which is how a GitHub
+  # runner that never picks up the job ends (v1.5.5's first release run, 2026-12-02, alerted nothing).
+  # A run cancelled by hand alerts as well; close that issue. Telling the two apart isn't worth the code.
   alert:
     needs: [tag]
-    if: failure()
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     permissions:
       issues: write
     uses: ./.github/workflows/ci-failure-issue.yml
