@@ -10,7 +10,7 @@ name: auto-release
 #
 # It cuts a patch release only when everything since the last tag is patch-safe. If a feature
 # landed since the last tag, a patch tag would mislabel it, so the run fails instead and the
-# failure email says to cut the minor release by hand.
+# run log says to cut the minor release by hand (the alert job opens a ci-failure issue linking it).
 
 on:
   push:
@@ -105,3 +105,11 @@ jobs:
           # instead of doing a snapshot dry run.
           gh workflow run release.yml --ref "$TAG"
           echo "dispatched release.yml for $TAG"
+
+  # Opens or updates a `ci-failure` issue so a failed run notifies the owner. See ci-failure-issue.yml.
+  alert:
+    needs: [tag]
+    if: failure()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/ci-failure-issue.yml

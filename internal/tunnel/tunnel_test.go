@@ -33,33 +33,37 @@ func sleeper(t *testing.T) int {
 	return cmd.Process.Pid
 }
 
-// pluginSleeper starts a process that isPluginProcess accepts as the real thing — a copy of
-// a long-running binary under a name containing "session-manager-plugin" — and returns its
-// pid. For tests that exercise Manager.load(), which now checks the process identity, not
-// just that some pid answers to kill(pid, 0).
+// pluginSleeper starts a process that isPluginProcess accepts as the real thing — one whose
+// command line contains "session-manager-plugin" — and returns its pid. For tests that exercise
+// Manager.load(), which checks the process identity, not just that some pid answers to
+// kill(pid, 0).
+//
+// It runs a shell script named session-manager-plugin-testfake that blocks reading a stdin pipe
+// the test holds open, so the script's path shows up in ps and /proc/<pid>/cmdline and there is
+// no child process left behind when it's killed. This used to copy the `sleep` binary under that
+// name. That broke on Ubuntu 26.04 (GitHub's ubuntu-latest from late 2026), where `sleep` is a
+// symlink into uutils' multicall `coreutils` binary: the copy picks its tool from its own name and
+// exits at once with "unknown program 'session-manager-plugin-testfake'".
 func pluginSleeper(t *testing.T) int {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("isPluginProcess on windows reads Get-Process's Path, which requires the copy below to be run from that exact path — not worth reproducing here")
-	}
-	src, err := exec.LookPath("sleep")
-	if err != nil {
-		t.Skipf("no sleep binary on PATH: %v", err)
-	}
-	data, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatalf("reading %s: %v", src, err)
+		t.Skip("isPluginProcess on windows reads Get-Process's Path, which requires a binary run from that exact path — not worth reproducing here")
 	}
 	dst := filepath.Join(t.TempDir(), "session-manager-plugin-testfake")
-	if err := os.WriteFile(dst, data, 0o700); err != nil {
+	if err := os.WriteFile(dst, []byte("#!/bin/sh\nread _\n"), 0o700); err != nil {
 		t.Fatalf("writing fake plugin: %v", err)
 	}
-	cmd := exec.Command(dst, "30")
+	cmd := exec.Command(dst)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin pipe for fake plugin: %v", err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting fake plugin: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
+		_ = stdin.Close()
 		_, _ = cmd.Process.Wait()
 	})
 	return cmd.Process.Pid
