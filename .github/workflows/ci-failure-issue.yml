@@ -19,6 +19,10 @@ permissions:
 jobs:
   issue:
     runs-on: ubuntu-latest
+    # Two failing runs of one workflow at once would both find no issue and both open one.
+    concurrency:
+      group: ci-failure-${{ github.workflow }}
+      cancel-in-progress: false
     steps:
       - name: open or update the ci-failure issue
         env:
@@ -39,8 +43,10 @@ jobs:
           body="$(printf '**%s** failed.\n\n- Run: %s\n- Ref: `%s` (%s)\n- Commit: %s\n\nThe reason is in the run log (look for the red ::error annotation). Close this issue once it is fixed; the next failure opens a new one.' \
             "$WORKFLOW" "$RUN_URL" "$REF" "$EVENT" "$SHA")"
           # Match the exact title: one open issue per workflow.
-          existing="$(gh issue list --label ci-failure --state open --limit 100 --json number,title \
-            --jq '.[] | select(.title == env.TITLE) | .number' | head -n1)"
+          # No --label filter, so an unlabelled issue from the fallback below is still found; jq's
+          # [0] instead of `| head -n1`, which under pipefail could fail the step on SIGPIPE.
+          existing="$(gh issue list --state open --search "in:title \"$TITLE\"" --limit 100 --json number,title \
+            --jq '[.[] | select(.title == env.TITLE) | .number][0] // empty')"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
             echo "commented on #$existing"

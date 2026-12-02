@@ -17,7 +17,7 @@ brew tap treyperrone/tap
 brew install --cask warren
 ```
 
-That's it — run `warren`. (First tap on Homebrew 6.0+ also asks you to `brew trust treyperrone/tap`, since a third-party tap runs its own code on your machine. Later, `brew upgrade warren`.) warren ships as a cask, which strips the quarantine flag on install, so macOS does not prompt on first run.
+That's it — run `warren`. (First tap on Homebrew 6.0+ also asks you to `brew trust treyperrone/tap`, since a third-party tap runs its own code on your machine. Later, `brew upgrade warren`.) warren ships as a cask, which strips the quarantine flag on install, so macOS does not prompt on first run. If `brew` reports the cask fails to load, run `brew update` first: the cask uses Homebrew's newer `postflight_steps`.
 
 ### Windows
 
