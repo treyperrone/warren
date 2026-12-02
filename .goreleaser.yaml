@@ -86,6 +86,8 @@ homebrew_casks:
     # `install_steps` (Homebrew's declarative postflight steps), not the free-form Ruby `install`
     # hook: goreleaser deprecated that in v2.19 after Homebrew deprecated `postflight`, and
     # `goreleaser check` failing on it is what left v1.5.4 tagged with no release.
+    # Needs goreleaser >= v2.19 locally (older versions reject `install_steps`), and the cask it
+    # generates needs a recent Homebrew: `brew update` before `brew upgrade warren` if it fails to load.
     hooks:
       post:
         install_steps: |
