@@ -72,8 +72,8 @@ func ExplainStartSessionDenied(err error) error {
 	switch doc {
 	case "AWS-StartPortForwardingSession":
 		why = "this role can't open port-forwarding sessions (ssm:StartSession on AWS-StartPortForwardingSession " +
-			"was denied), which the SSH and RDP tunnels use. If the role allows SSH over SSM, use " +
-			"\"SSH (Instance Connect)\" or `warren ssh-proxy` instead"
+			"was denied), which the SSH and RDP tunnels use. For SSH, if the role allows SSH over SSM, use " +
+			"\"SSH (Instance Connect)\" or `warren ssh-proxy` instead; RDP has no alternative without port forwarding"
 	case SSHSessionDocument:
 		why = "this role can't open SSH sessions over SSM (ssm:StartSession on AWS-StartSSHSession was denied). " +
 			"Try the SSH tunnel (port forwarding) or a shell session"

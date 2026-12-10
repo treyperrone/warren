@@ -105,6 +105,11 @@ func sshFailure(err error, lastLine string) error {
 	if err == nil {
 		return nil
 	}
+	// WaitDelay expired: ssh itself exited 0, and only something it left behind still held the
+	// stderr pipe. That is a finished session.
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
 	var ee *exec.ExitError
 	// -1 is a signal, not an exit: ssh was killed, which is no evidence it ever connected.
 	if errors.As(err, &ee) && ee.ExitCode() != 255 && ee.ExitCode() >= 0 {

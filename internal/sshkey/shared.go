@@ -45,6 +45,14 @@ func PublicFromPrivate(path string) (string, error) {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), nil
 }
 
+// ownedSuffix marks a key file as warren's. Only a file with this marker beside it is ever
+// reused, replaced or deleted: --identity-out pointed at someone's real key must not cost them it.
+const ownedSuffix = ".warren"
+
+// releaseGrace is how long the last connection waits before deleting the key, in case another
+// connection's ssh has just started and read it but its proxy has not registered yet.
+var releaseGrace = 3 * time.Second
+
 // The lock is only ever held for local file work (never across a network call), so a healthy
 // holder is done in milliseconds. lockWait outlasts lockStale so a waiter behind a lock left by a
 // killed process takes it over instead of giving up first.
@@ -111,12 +119,20 @@ func (c *Conn) Push(push func(pub string) error) error {
 	var pub string
 	err := withLock(c.path+".lock", func() error {
 		var err error
+		if _, serr := os.Stat(c.path); serr == nil {
+			if _, oerr := os.Stat(c.path + ownedSuffix); oerr != nil {
+				return fmt.Errorf("refusing to use %s: it exists and is not a key warren made", c.path)
+			}
+		}
 		pub, err = PublicFromPrivate(c.path)
 		if err != nil {
 			// Absent (the normal case: no other connection open) or unreadable. A file warren
 			// cannot parse is no use to anyone; replace it.
 			pair, err := Ephemeral("warren-ephemeral")
 			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(c.path+ownedSuffix, nil, 0o600); err != nil {
 				return err
 			}
 			if err := WritePrivate(c.path, pair.PrivatePEM); err != nil {
@@ -142,6 +158,17 @@ func (c *Conn) Release() {
 		return
 	}
 	c.once.Do(func() {
+		last := false
+		_ = withLock(c.path+".lock", func() error {
+			_ = os.Remove(c.me)
+			last = sweepDead(c.users) == 0
+			return nil
+		})
+		if !last {
+			return
+		}
+		// Last one out. Wait briefly, outside the lock, then delete only if nobody joined.
+		time.Sleep(releaseGrace)
 		_ = withLock(c.path+".lock", func() error { return leave(c.path, c.users, c.me) })
 	})
 }
@@ -166,7 +193,10 @@ func leave(path, users, me string) error {
 	if sweepDead(users) > 0 {
 		return nil // someone is still connected with this key
 	}
-	_ = os.Remove(path)
+	if _, err := os.Stat(path + ownedSuffix); err == nil {
+		_ = os.Remove(path)
+		_ = os.Remove(path + ownedSuffix)
+	}
 	_ = os.Remove(users)
 	return nil
 }

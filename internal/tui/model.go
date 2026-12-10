@@ -1554,8 +1554,8 @@ func (m *Model) selectConnType(val string) tea.Cmd {
 		m.screen = screenSSHUser
 	case connSSHIC:
 		// The instance's ssh-user tag answers the question this screen would ask.
-		if u := m.selInstance.Tags[sshUserTag]; u != "" {
-			return m.startSSHIC(u)
+		if m.selInstance.Tags[sshUserTag] != "" {
+			return m.startSSHIC("") // reads the tag itself, and names it if it is invalid
 		}
 		m.sshIC = true
 		m.buildSSHUserList()

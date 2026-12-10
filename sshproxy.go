@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -96,6 +97,18 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	}
 
 	fav, isFavorite := favoriteByNickname(a.target)
+	// Validated before anything touches a key file: the target names that file, and an
+	// argument that is neither a favorite nor an instance id must not get that far.
+	if !isFavorite {
+		switch {
+		case strings.HasPrefix(a.target, "mi-"):
+			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %s is an SSM managed instance; EC2 Instance Connect needs an EC2 instance (i-…)\n", a.target)
+			return 2
+		case !isInstanceID(a.target) || a.instance != "":
+			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %q is not a favorite or an instance id (i-…)\n", a.target)
+			return 2
+		}
+	}
 
 	// Take hold of the shared key file before anything slow (SSO, DescribeInstances): ssh may
 	// already have read an existing key, and the last other connection closing in the meantime
@@ -112,9 +125,17 @@ func runSSHProxy(ctx context.Context, args []string) int {
 			return 1
 		}
 		defer keyConn.Release()
-		stopSignals := releaseOnSignal(keyConn.Release)
-		defer stopSignals()
 	}
+	// The plugin, once started, is killed too: os.Exit in the handler would otherwise leave it
+	// holding ssh's pipes.
+	var plugin atomic.Pointer[os.Process]
+	stopSignals := onSignal(func() {
+		if p := plugin.Load(); p != nil {
+			_ = p.Kill()
+		}
+		keyConn.Release()
+	})
+	defer stopSignals()
 
 	var (
 		sess    *awsint.Session
@@ -138,7 +159,7 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		if fav.ConnType == "ssh" || fav.ConnType == "sshic" {
 			favUser = fav.SSHUser
 		}
-	} else if isInstanceID(a.target) && a.instance == "" {
+	} else {
 		// No favorite: use whatever credentials the environment holds. This is the path the
 		// TUI takes (it serves credentials to the ssh it launches) and the one that works
 		// inside `warren shell` or with an AWS profile.
@@ -148,13 +169,6 @@ func runSSHProxy(ctx context.Context, args []string) int {
 			return 1
 		}
 		ref = a.target
-	} else {
-		if strings.HasPrefix(a.target, "mi-") {
-			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %s is an SSM managed instance; EC2 Instance Connect needs an EC2 instance (i-…)\n", a.target)
-			return 2
-		}
-		fmt.Fprintf(os.Stderr, "warren ssh-proxy: %q is not a favorite or an instance id (i-…)\n", a.target)
-		return 2
 	}
 
 	id, tags, err := resolveInstance(ctx, sess, ref)
@@ -169,8 +183,9 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	}
 	push := func(pub string) error { return awsint.SendSSHPublicKey(ctx, sess, id, user, pub) }
 
-	if isFavorite {
-		// The favorite's own known_hosts (named by its ssh-config block, whatever the key)
+	if isFavorite && a.instance == "" {
+		// Only for the favorite's own instance: an explicit other instance would otherwise
+		// wipe the favorite's pinned key on every switch. The favorite's own known_hosts (named by its ssh-config block, whatever the key)
 		// follows the instance it resolves to, so a repave (new id, new host key) is a fresh
 		// trust-on-first-use, not a hard failure.
 		if err := resetKnownHostsOnRepave(a.target, id); err != nil {
@@ -203,7 +218,12 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		return 1
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
+		return 1
+	}
+	plugin.Store(cmd.Process)
+	if err := cmd.Wait(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			return ee.ExitCode()
@@ -214,16 +234,15 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	return 0
 }
 
-// releaseOnSignal runs release when ssh ends the proxy with a signal, which skips deferred
-// calls. The plugin child sees its stdin close and exits on its own.
-func releaseOnSignal(release func()) (stop func()) {
+// onSignal runs cleanup when ssh ends the proxy with a signal, which skips deferred calls.
+func onSignal(cleanup func()) (stop func()) {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	done := make(chan struct{})
 	go func() {
 		select {
 		case <-ch:
-			release()
+			cleanup()
 			os.Exit(1)
 		case <-done:
 		}
@@ -243,7 +262,15 @@ func isInstanceID(s string) bool {
 // ambientSession resolves credentials and region the way any SDK would: environment, a
 // credential endpoint, or AWS_PROFILE.
 func ambientSession(ctx context.Context) (*awsint.Session, error) {
-	cfg, err := config.LoadDefaultConfig(ctx)
+	var opts []func(*config.LoadOptions) error
+	if os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "" {
+		// Served by warren (the TUI, warren shell): that endpoint IS the chosen role. main()
+		// strips the sentinel that hides ~/.aws from warren's children, and the SDK consults a
+		// [default] profile's keys, SSO or credential_process before a container endpoint, so
+		// without this a stray default profile would push the key as the wrong identity.
+		opts = append(opts, config.WithSharedConfigFiles([]string{}), config.WithSharedCredentialsFiles([]string{}))
+	}
+	cfg, err := config.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -271,8 +298,12 @@ func resolveInstance(ctx context.Context, sess *awsint.Session, ref string) (str
 	if isInstanceID(ref) {
 		inst, ok, err := awsint.DescribeInstance(ctx, sess, ref)
 		switch {
-		case err != nil:
+		case err != nil && isDenied(err):
 			return ref, nil, nil // no DescribeInstances permission: connect without the tag
+		case err != nil:
+			// Throttling, expiry, network: guessing ec2-user here would fail later as a
+			// baffling "Permission denied (publickey)".
+			return "", nil, fmt.Errorf("looking up %s (needed for its %s tag): %w", ref, sshUserTag, err)
 		case !ok:
 			return "", nil, fmt.Errorf("%s is not a running instance in %s", ref, sess.Region)
 		}
@@ -411,7 +442,7 @@ func parseSSHConfigArgs(args []string) (sshConfigArgs, error) {
 // key before the right one, which a server's MaxAuthTries would cut short.
 //
 // The connection sharing lines make a burst of connections (VS Code opens several, scp after
-// ssh) reuse one session instead of each pushing a key and overwriting the shared key file.
+// ssh) reuse one authenticated session instead of each running its own proxy and key push.
 // Windows' OpenSSH has no ControlMaster, so they are left out there.
 func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) string {
 	var b strings.Builder
@@ -586,6 +617,9 @@ func runSSHConfig(ctx context.Context, args []string) int {
 		fmt.Fprintf(os.Stderr, "warren ssh-config: %s already has a Host %s entry; left it alone\n", path, fav.Nickname)
 		return 1
 	}
+	if hasInclude(string(existing)) {
+		fmt.Fprintf(os.Stderr, "note: %s uses Include; warren did not check the included files for a Host %s entry\n", path, fav.Nickname)
+	}
 	for _, w := range shadowingWildcards(string(existing)) {
 		fmt.Fprintf(os.Stderr, "warning: the earlier \"%s\" block in %s sets options this entry needs, and ssh uses the first value "+
 			"it finds; if `ssh %s` misbehaves, move the new block above it\n", w, path, fav.Nickname)
@@ -626,4 +660,20 @@ func userFromTag(ctx context.Context, fav browser.Favorite) (string, error) {
 		return "", err
 	}
 	return tags[sshUserTag], nil
+}
+
+// isDenied reports an IAM refusal, as opposed to a transient failure worth surfacing.
+func isDenied(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "UnauthorizedOperation") || strings.Contains(msg, "AccessDenied") ||
+		strings.Contains(msg, "not authorized to perform")
+}
+
+func hasInclude(config string) bool {
+	for _, line := range strings.Split(config, "\n") {
+		if kw, _ := sshConfigLine(line); kw == "include" {
+			return true
+		}
+	}
+	return false
 }

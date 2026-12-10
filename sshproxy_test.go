@@ -1,12 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	awsint "github.com/treyperrone/warren/internal/aws"
 	"github.com/treyperrone/warren/internal/browser"
+	"github.com/treyperrone/warren/internal/credserver"
 )
 
 func TestParseSSHProxyArgs(t *testing.T) {
@@ -123,5 +128,55 @@ func TestResetKnownHostsOnRepave(t *testing.T) {
 func TestAbsPathResolvesRelativeKeys(t *testing.T) {
 	if got := absPath("keys/id"); !filepath.IsAbs(got) {
 		t.Errorf("absPath(keys/id) = %q; ssh would resolve it from wherever it runs", got)
+	}
+}
+
+// The proxy launched by the TUI must use the role the TUI serves, never a [default] profile that
+// happens to sit in ~/.aws/credentials: the SDK would consult that before a container endpoint.
+func TestAmbientSessionPrefersWarrensEndpointOverADefaultProfile(t *testing.T) {
+	// AWS_SHARED_CREDENTIALS_FILE, not HOME: the SDK computes its default path once, at package
+	// init, so a test's HOME is never consulted. The variable stands in for ~/.aws/credentials.
+	creds := filepath.Join(t.TempDir(), "credentials")
+	_ = os.WriteFile(creds, []byte("[default]\naws_access_key_id = AKIADEFAULTWRONG\naws_secret_access_key = x\n"), 0o600)
+	for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_CONFIG_FILE"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", creds)
+	t.Setenv("AWS_REGION", "us-east-1")
+
+	srv, err := credserver.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.Set(&awsint.Session{AccessKeyID: "ASIACHOSENROLE", SecretAccessKey: "s", SessionToken: "t",
+		Expires: time.Now().Add(time.Hour)})
+	for _, kv := range srv.Env() {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+
+	sess, err := ambientSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.AccessKeyID != "ASIACHOSENROLE" {
+		t.Errorf("got %s: the [default] profile won over the role warren served", sess.AccessKeyID)
+	}
+}
+
+func TestIsDenied(t *testing.T) {
+	if !isDenied(errors.New("api error UnauthorizedOperation: You are not authorized")) {
+		t.Error("UnauthorizedOperation not recognised")
+	}
+	if isDenied(errors.New("api error RequestLimitExceeded: throttled")) {
+		t.Error("throttling treated as a permission problem; it would silently drop the ssh-user tag")
+	}
+}
+
+func TestHasInclude(t *testing.T) {
+	if !hasInclude("Include config.d/*\nHost x\n") || hasInclude("Host x\n  User y\n") {
+		t.Error("Include detection")
 	}
 }

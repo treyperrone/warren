@@ -225,3 +225,51 @@ func TestJoinSweepsDeadRegistrationsButKeepsTheKey(t *testing.T) {
 		t.Error("the leftover key outlived the connection that inherited it")
 	}
 }
+
+func TestMain(m *testing.M) {
+	releaseGrace = 20 * time.Millisecond
+	os.Exit(m.Run())
+}
+
+func TestNeverTouchesAKeyWarrenDidNotMake(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "id_ed25519")
+	theirs, _ := Ephemeral("their real key")
+	_ = os.WriteFile(path, theirs.PrivatePEM, 0o600)
+	c, err := Join(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushed := false
+	err = c.Push(func(string) error { pushed = true; return nil })
+	if err == nil || pushed {
+		t.Error("used someone else's key file as warren's ephemeral key")
+	}
+	c.Release()
+	if b, _ := os.ReadFile(path); string(b) != string(theirs.PrivatePEM) {
+		t.Fatal("deleted or overwrote a key warren did not make")
+	}
+}
+
+func TestAJoinDuringTheGraceKeepsTheKey(t *testing.T) {
+	old := releaseGrace
+	releaseGrace = 300 * time.Millisecond
+	defer func() { releaseGrace = old }()
+	path := filepath.Join(t.TempDir(), "box")
+	a, _ := Join(path)
+	_ = a.Push(func(string) error { return nil })
+	released := make(chan struct{})
+	go func() { a.Release(); close(released) }()
+	time.Sleep(50 * time.Millisecond) // a is last out and waiting out the grace
+	b, err := Join(path)              // b's ssh has started and may have read the key
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-released
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("the key was deleted under a connection that joined during the grace")
+	}
+	b.Release()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Error("key outlived its last connection")
+	}
+}

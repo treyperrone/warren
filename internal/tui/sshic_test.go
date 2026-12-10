@@ -117,3 +117,9 @@ func TestSSHFailureCountsAKilledSSH(t *testing.T) {
 		t.Error("an ssh killed by a signal was reported as a good session")
 	}
 }
+
+func TestSSHFailureIgnoresWaitDelay(t *testing.T) {
+	if sshFailure(exec.ErrWaitDelay, "Connection to i-0abc closed.") != nil {
+		t.Error("ssh exited 0 and only a leftover process held stderr: that is a finished session")
+	}
+}
