@@ -16,7 +16,7 @@ import (
 
 func TestParseSSHProxyArgs(t *testing.T) {
 	a, err := parseSSHProxyArgs([]string{"my-box", "--user", "ubuntu"})
-	if err != nil || a.target != "my-box" || a.user != "ubuntu" || a.key != keyEphemeral {
+	if err != nil || a.target != "my-box" || a.user != "ubuntu" || a.key != "" {
 		t.Fatalf("got %+v, %v", a, err)
 	}
 	a, err = parseSSHProxyArgs([]string{"corp-admin", "web-01", "--key", "~/.ssh/id_ed25519", "--identity-out", "/x"})
@@ -192,5 +192,12 @@ func TestIsDenied(t *testing.T) {
 func TestHasInclude(t *testing.T) {
 	if !hasInclude("Include config.d/*\nHost x\n") || hasInclude("Host x\n  User y\n") {
 		t.Error("Include detection")
+	}
+}
+
+func TestKeyNamedEphemeralIsAPath(t *testing.T) {
+	a, err := parseSSHProxyArgs([]string{"box", "--key", "ephemeral"})
+	if err != nil || a.key != "ephemeral" {
+		t.Fatalf("%+v %v: a --key value must always be a path", a, err)
 	}
 }

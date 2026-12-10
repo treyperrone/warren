@@ -20,7 +20,7 @@ func TestExplainStartSessionDeniedNamesTheDocument(t *testing.T) {
 		if !strings.Contains(got.Error(), want) {
 			t.Errorf("%s: %q lacks %q", resource, got, want)
 		}
-		if !errors.Is(got, raw) || !IsStartSessionDenied(got) {
+		if !errors.Is(got, raw) {
 			t.Errorf("%s: explanation must wrap the original error", resource)
 		}
 	}

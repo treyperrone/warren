@@ -289,6 +289,8 @@ type Model struct {
 	// sshIC is true while the SSH user list is choosing for an "SSH (Instance Connect)"
 	// connection rather than a port-forward SSH tunnel; both share that screen.
 	sshIC bool
+	// sshICReauthed caps automatic re-auth at one per user-started Instance Connect attempt.
+	sshICReauthed bool
 
 	// last instance connected to (for banner)
 	lastInstance string
@@ -844,6 +846,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case "ssh":
 					return m, m.startSSH(f.SSHUser)
 				case connSSHIC:
+					m.sshICReauthed = false // a fresh attempt by the user
 					return m, m.startSSHIC(f.SSHUser)
 				case "rdp":
 					m.connType = tunnel.KindRDP
@@ -861,7 +864,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgSSHICDone:
 		m.endCredRefresh()
-		if sshICNeedsReauth(msg.err) && m.canReauth() {
+		if sshICNeedsReauth(msg.err) && m.canReauth() && !m.sshICReauthed {
+			m.sshICReauthed = true
 			return m, m.startReauth(resumeConnect)
 		}
 		if msg.err != nil {
@@ -1248,6 +1252,7 @@ func (m *Model) handleSelect() tea.Cmd {
 		return m.selectConnType(selected.value)
 	case screenSSHUser:
 		if m.sshIC {
+			m.sshICReauthed = false // a fresh attempt by the user
 			return m.startSSHIC(selected.value)
 		}
 		return m.startSSH(selected.value)

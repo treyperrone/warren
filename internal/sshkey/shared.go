@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,7 +79,15 @@ type Conn struct {
 	once            sync.Once
 	grace           time.Duration
 	pushed          bool // a key was chosen for this connection; only then can ssh be using it
+	stopBeat        chan struct{}
 }
+
+// Registrations are refreshed every heartbeat; one not refreshed for staleAfter is dead even
+// if its pid now belongs to some unrelated process, which a pid check alone cannot tell.
+var (
+	heartbeat  = time.Minute
+	staleAfter = 10 * time.Minute
+)
 
 // Private marks the key path as this connection's alone (the TUI's per-connection temporary
 // directory): nobody else can be reading it, so Release deletes it at once instead of waiting
@@ -111,6 +120,20 @@ func Join(path string) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.stopBeat = make(chan struct{})
+	go func() {
+		t := time.NewTicker(heartbeat)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				now := time.Now()
+				_ = os.Chtimes(c.me, now, now)
+			case <-c.stopBeat:
+				return
+			}
+		}
+	}()
 	return c, nil
 }
 
@@ -170,6 +193,7 @@ func (c *Conn) Release() {
 		return
 	}
 	c.once.Do(func() {
+		close(c.stopBeat)
 		last := false
 		_ = withLock(c.path+".lock", func() error {
 			_ = os.Remove(c.me)
@@ -188,19 +212,6 @@ func (c *Conn) Release() {
 		time.Sleep(c.grace)
 		_ = withLock(c.path+".lock", func() error { return leave(c.path, c.users, c.me) })
 	})
-}
-
-// Shared is Join then Push, for callers with nothing slow in between.
-func Shared(path string, push func(pub string) error) (release func(), err error) {
-	c, err := Join(path)
-	if err != nil {
-		return nil, err
-	}
-	if err := c.Push(push); err != nil {
-		c.Release()
-		return nil, err
-	}
-	return c.Release, nil
 }
 
 // leave deregisters this connection and deletes the key once no live connection holds it.
@@ -225,7 +236,9 @@ func sweepDead(users string) int {
 	for _, e := range entries {
 		pidPart, _, _ := strings.Cut(e.Name(), "-")
 		pid, err := strconv.Atoi(pidPart)
-		if err != nil || !processAlive(pid) {
+		info, ierr := e.Info()
+		stale := ierr != nil || time.Since(info.ModTime()) > staleAfter
+		if err != nil || stale || !processAlive(pid) {
 			_ = os.Remove(filepath.Join(users, e.Name()))
 			continue
 		}
@@ -270,8 +283,12 @@ func withLock(path string, fn func() error) error {
 // in double quotes, so a path holding a double quote, $ or backtick is refused rather than
 // expanded into something else.
 func SSHConfigPath(p string) (string, error) {
-	if strings.ContainsAny(p, "\"$`\n") {
-		return "", fmt.Errorf("can't use %q in an ssh command line: it contains \", $, ` or a newline", p)
+	bad := "\"$`\n"
+	if runtime.GOOS != "windows" {
+		bad += `\` // sh and ssh's own tokenizer both unescape it inside double quotes
+	}
+	if strings.ContainsAny(p, bad) {
+		return "", fmt.Errorf("can't use %q in an ssh command line: it contains a quote, $, backtick, backslash or newline", p)
 	}
 	return strings.ReplaceAll(p, "%", "%%"), nil
 }

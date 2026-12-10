@@ -3,7 +3,6 @@ package tunnel
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -96,9 +95,3 @@ type deniedError struct {
 
 func (e *deniedError) Error() string { return e.why + ": " + e.err.Error() }
 func (e *deniedError) Unwrap() error { return e.err }
-
-// IsStartSessionDenied reports whether err came from ExplainStartSessionDenied.
-func IsStartSessionDenied(err error) bool {
-	var d *deniedError
-	return errors.As(err, &d)
-}

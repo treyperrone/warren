@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -299,5 +300,36 @@ func TestPrivateConnSkipsTheGrace(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Error("private key not deleted")
+	}
+}
+
+// Shared is Join then Push: the shape most tests want.
+func Shared(path string, push func(pub string) error) (release func(), err error) {
+	c, err := Join(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.Push(push); err != nil {
+		c.Release()
+		return nil, err
+	}
+	return c.Release, nil
+}
+
+func TestRegistrationNotRefreshedIsDeadEvenIfThePidIsAlive(t *testing.T) {
+	old := staleAfter
+	staleAfter = time.Minute
+	defer func() { staleAfter = old }()
+	path := filepath.Join(t.TempDir(), "box")
+	c, _ := Join(path)
+	_ = c.Push(func(string) error { return nil })
+	// A killed proxy whose pid was reused by this (live) test process, last refreshed long ago.
+	ghost := filepath.Join(c.users, strconv.Itoa(os.Getpid())+"-ghost")
+	_ = os.WriteFile(ghost, nil, 0o600)
+	long := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(ghost, long, long)
+	c.Release()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Error("a stale registration on a reused pid kept the key on disk")
 	}
 }

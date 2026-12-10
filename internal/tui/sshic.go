@@ -203,19 +203,14 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (t *tailBuffer) lastLine() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	lines := strings.Split(strings.TrimSpace(string(t.b)), "\n")
-	return strings.TrimSpace(lines[len(lines)-1])
-}
-
 // sshICNeedsReauth reports a proxy failure that a fresh sign-in would fix. The proxy runs in its
 // own process, so its error arrives as text; these are the phrases its credential paths produce.
 func sshICNeedsReauth(err error) bool {
 	if err == nil {
 		return false
 	}
+	// Matched loosely on purpose; msgSSHICDone allows one automatic re-auth per attempt, so a
+	// failure that signing in does not fix reaches the screen instead of looping.
 	msg := err.Error()
 	return awsint.NeedsReauth(err) || strings.Contains(msg, "no AWS credentials") ||
 		strings.Contains(msg, "ExpiredToken") || strings.Contains(msg, "needs a sign-in first")

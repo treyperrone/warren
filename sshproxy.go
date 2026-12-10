@@ -11,7 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"syscall"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -30,19 +30,16 @@ const sshUserTag = browser.SSHUserTag
 // defaultSSHUser is the last resort: the Amazon Linux user, the commonest AMI.
 const defaultSSHUser = "ec2-user"
 
-// keyEphemeral is --key's default: a fresh key for this connection only.
-const keyEphemeral = "ephemeral"
-
 type sshProxyArgs struct {
 	target      string // a favorite nickname, or an instance id
 	instance    string // an instance id or Name tag, when target is a favorite without one
 	user        string
-	key         string // keyEphemeral, or the path of a long-lived key
+	key         string // "" (the default: a fresh key for this connection), or a long-lived key's path
 	identityOut string // where the ephemeral private key is written for ssh to read
 }
 
 func parseSSHProxyArgs(args []string) (sshProxyArgs, error) {
-	a := sshProxyArgs{key: keyEphemeral}
+	var a sshProxyArgs
 	var positional []string
 	for i := 0; i < len(args); i++ {
 		flag := args[i]
@@ -115,7 +112,7 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	// already have read an existing key, and the last other connection closing in the meantime
 	// would delete it and leave this one to sign with a different key.
 	var keyConn *sshkey.Conn
-	if a.key == keyEphemeral {
+	if a.key == "" {
 		out := a.identityOut
 		if out == "" {
 			if strings.ContainsAny(a.target, `/\`) || strings.Contains(a.target, "..") {
@@ -135,14 +132,20 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	}
 	// The plugin, once started, is killed too: os.Exit in the handler would otherwise leave it
 	// holding ssh's pipes.
-	// stopping and plugin are each written by one side and read by the other, in opposite
-	// orders, so whichever of "signal arrives" and "plugin starts" happens second sees the other
-	// and kills the plugin: a SIGHUP during the AWS calls cannot leave a plugin running.
-	var plugin atomic.Pointer[os.Process]
-	var stopping atomic.Bool
+	// One mutex orders "signal arrives" against "plugin starts": the handler either finds the
+	// plugin already started (and kills it) or marks stopping before Start can run, so a SIGHUP
+	// during the AWS calls or mid-Start never leaves a plugin running behind an exited proxy.
+	var (
+		mu       sync.Mutex
+		plugin   *os.Process
+		stopping bool
+	)
 	stopSignals := onSignal(func() {
-		stopping.Store(true)
-		if p := plugin.Load(); p != nil {
+		mu.Lock()
+		stopping = true
+		p := plugin
+		mu.Unlock()
+		if p != nil {
 			_ = p.Kill()
 		}
 		keyConn.Release()
@@ -235,17 +238,18 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		return 1
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if stopping.Load() {
+	mu.Lock()
+	if stopping {
+		mu.Unlock()
 		return 1
 	}
 	if err := cmd.Start(); err != nil {
+		mu.Unlock()
 		fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
 		return 1
 	}
-	plugin.Store(cmd.Process)
-	if stopping.Load() {
-		_ = cmd.Process.Kill()
-	}
+	plugin = cmd.Process
+	mu.Unlock()
 	if err := cmd.Wait(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -653,8 +657,11 @@ func runSSHConfig(ctx context.Context, args []string) int {
 		if u, err := userFromTag(ctx, fav); err == nil && u != "" {
 			user, source = u, "the instance's "+sshUserTag+" tag"
 		} else if err != nil {
-			fmt.Fprintf(os.Stderr, "note: couldn't read %s's %s tag (%v); using %s — pass --user to choose\n",
-				fav.InstanceName, sshUserTag, err, user)
+			// The block's User is what ssh passes on every connection, so a guess here would be
+			// written in for good. Ask instead.
+			fmt.Fprintf(os.Stderr, "warren ssh-config: couldn't read %s's %s tag (%v); pass --user to choose the OS user\n",
+				fav.InstanceName, sshUserTag, err)
+			return 1
 		}
 	}
 	if err := sshkey.CheckUser(user, source); err != nil {

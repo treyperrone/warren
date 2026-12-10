@@ -33,15 +33,10 @@ func TestSSHICArgsUseOnlyTheEphemeralKeyAndTheProxy(t *testing.T) {
 	}
 }
 
-func TestTailBufferKeepsTheLastLine(t *testing.T) {
-	b := &tailBuffer{max: 64}
-	_, _ = b.Write([]byte("first line\nwarren ssh-proxy: denied\n"))
-	if got := b.lastLine(); got != "warren ssh-proxy: denied" {
-		t.Errorf("lastLine = %q", got)
-	}
+func TestTailBufferKeepsTheTail(t *testing.T) {
 	small := &tailBuffer{max: 8}
 	_, _ = small.Write([]byte("0123456789abcdef"))
-	if got := small.lastLine(); got != "89abcdef" {
+	if got := small.proxyLine(); got != "89abcdef" {
 		t.Errorf("trimmed tail = %q", got)
 	}
 }
