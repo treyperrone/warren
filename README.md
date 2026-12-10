@@ -53,6 +53,7 @@ Which is the job. SSM reaches an instance with **no public IP, no bastion host, 
 - AWS IAM Identity Center (SSO) auth via direct SDK calls — no CLI wrapper
 - bubbletea TUI (alt-screen, no terminal ghosting) for picking account → role → instance
 - Shell sessions (foreground), SSH tunnels, and RDP tunnels (backgrounded)
+- SSH over SSM with **EC2 Instance Connect** and a one-time key, for roles that allow `AWS-StartSSHSession` but not port forwarding — `ssh`, `scp`, `rsync` and VS Code Remote-SSH work through `warren ssh-proxy`
 - `warren ssm-shell <id>` for a session on one instance, so several can run at once in your own tmux windows or terminals
 - Hand the account and role you pick to any command — `warren exec`, `warren shell`, or from the TUI
 - A guided builder for read-only AWS CLI commands, with the command always on screen and editable
@@ -317,6 +318,55 @@ carries the session token, so it is written `0600` and removed two minutes later
 leaves behind is swept by the next launch. The same token is already visible in `ps` for the running
 plugin, so this doesn't create an exposure that didn't exist — it does extend it to the filesystem
 briefly, which is the cost of the feature.
+
+### SSH over SSM with EC2 Instance Connect
+
+Some roles allow SSH over SSM (`AWS-StartSSHSession`) but not port forwarding
+(`AWS-StartPortForwardingSession`), often so the instance's audit log records SSH sessions
+instead of opaque tunnels. warren's **SSH tunnel** is a port forward, so on those roles it fails
+with `not authorized to perform: ssm:StartSession on … document/AWS-StartPortForwardingSession`,
+and warren now says which connection type to use instead.
+
+**SSH (Instance Connect)** on the connection screen, and `warren ssh-proxy` on the command line,
+connect without a port forward:
+
+1. warren makes an **ephemeral ed25519 key** for this connection and pushes its public half with
+   `ec2-instance-connect:SendSSHPublicKey`. The instance accepts it for 60 seconds, which only
+   has to cover the login.
+2. It opens `AWS-StartSSHSession` with the bundled plugin and bridges it to ssh as the
+   ProxyCommand. No `aws` CLI and no separately installed plugin.
+3. The private key is deleted once those 60 seconds pass, or when the connection ends. Nothing
+   long-lived is needed in `~/.ssh`.
+
+The OS user comes from `--user`, else the favorite's saved user, else the instance's
+**`ssh-user` tag**, else `ec2-user`. A role that pins `ec2:osuser` to one account is the usual
+reason to pass `--user`; a refused push says so.
+
+To make `ssh <favorite>` work everywhere (scp, rsync, VS Code Remote-SSH), favorite an SSH
+connection, then:
+
+```
+warren ssh-config my-box            # print the Host block
+warren ssh-config my-box --write    # append it to ~/.ssh/config (append-only; an existing Host my-box is left alone)
+ssh my-box
+scp file.txt my-box:/tmp/
+```
+
+The block runs `warren ssh-proxy my-box --user %r`, so `ssh other@my-box` asks for `other`. It
+sets `IdentitiesOnly` (so agent keys are not offered ahead of the one-time key and cut short by
+`MaxAuthTries`) and, outside Windows, connection sharing, so VS Code's burst of connections
+reuses one session.
+
+To use a long-lived key instead, pass `--key ~/.ssh/id_ed25519` to `ssh-proxy` or `ssh-config`.
+Plain SSH that does not go through SSM is not touched: warren only runs for hosts whose
+ProxyCommand names it, and an Instance Connect key is added beside `authorized_keys`, never in
+place of it.
+
+Requirements on the instance: the **ec2-instance-connect** package (shipped on Amazon Linux 2 and
+2023 and on Ubuntu; Kali and Debian need it installed) and an SSM agent that supports
+`AWS-StartSSHSession`. The role needs `ssm:StartSession` on `document/AWS-StartSSHSession` and the
+instance, and `ec2-instance-connect:SendSSHPublicKey`. `ec2:DescribeInstances` is used for the
+Name and `ssh-user` tags; with an instance id it is optional.
 
 ## Running AWS CLI commands
 

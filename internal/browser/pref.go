@@ -423,7 +423,7 @@ type Favorite struct {
 	// ids are corpses within the week while names are policy, so a favorite that stored
 	// i-0abc... would quietly rot. Resolution happens at launch, against what is running.
 	InstanceName string `json:"instance_name,omitempty"`
-	ConnType     string `json:"conn_type,omitempty"` // "shell", "ssh" or "rdp"
+	ConnType     string `json:"conn_type,omitempty"` // "shell", "ssh", "rdp" or "sshic" (SSH over SSM via Instance Connect)
 	SSHUser      string `json:"ssh_user,omitempty"`
 }
 

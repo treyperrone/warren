@@ -285,6 +285,10 @@ type Model struct {
 	resume        resumeKind
 	resumeSSHUser string
 
+	// sshIC is true while the SSH user list is choosing for an "SSH (Instance Connect)"
+	// connection rather than a port-forward SSH tunnel; both share that screen.
+	sshIC bool
+
 	// last instance connected to (for banner)
 	lastInstance string
 
@@ -836,6 +840,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, m.startShell()
 				case "ssh":
 					return m, m.startSSH(f.SSHUser)
+				case connSSHIC:
+					return m, m.startSSHIC(f.SSHUser)
 				case "rdp":
 					m.connType = tunnel.KindRDP
 					return m, m.startRDP()
@@ -849,6 +855,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.buildInstanceList()
 		m.screen = screenInstance
+
+	case msgSSHICDone:
+		if msg.err != nil {
+			m.err = fmt.Errorf("ssh to %s: %w", msg.name, msg.err)
+		} else {
+			m.noteConnFavCandidate(msg.name, connSSHIC, msg.user)
+		}
+		if len(m.instances) > 0 {
+			m.buildInstanceList()
+			m.screen = screenInstance
+		} else {
+			m.buildMainList()
+			m.screen = screenMain
+		}
+		return m, nil
 
 	case msgShellWindowed:
 		m.noteConnFavCandidate(msg.name, "shell", "")
@@ -1219,6 +1240,9 @@ func (m *Model) handleSelect() tea.Cmd {
 	case screenConnType:
 		return m.selectConnType(selected.value)
 	case screenSSHUser:
+		if m.sshIC {
+			return m.startSSHIC(selected.value)
+		}
 		return m.startSSH(selected.value)
 	case screenMain:
 		return m.handleMainSelect(selected.value)
@@ -1522,6 +1546,15 @@ func (m *Model) selectConnType(val string) tea.Cmd {
 		return m.startShell()
 	case "ssh":
 		m.connType = tunnel.KindSSH
+		m.sshIC = false
+		m.buildSSHUserList()
+		m.screen = screenSSHUser
+	case connSSHIC:
+		// The instance's ssh-user tag answers the question this screen would ask.
+		if u := m.selInstance.Tags[sshUserTag]; u != "" {
+			return m.startSSHIC(u)
+		}
+		m.sshIC = true
 		m.buildSSHUserList()
 		m.screen = screenSSHUser
 	case "rdp":
@@ -2237,6 +2270,8 @@ func (m *Model) buildConnTypeList() {
 		item{title: "Shell session", desc: "interactive SSM shell (foreground)", value: "shell"},
 		item{title: "SSH tunnel", desc: "forward port 22, connect with your SSH client", value: "ssh"},
 		item{title: "RDP tunnel", desc: rdpDesc, value: "rdp"},
+		// After RDP, not beside the SSH tunnel: a paused RDP favorite parks the cursor on row 2.
+		item{title: "SSH (Instance Connect)", desc: "SSH over SSM with a one-time key — for roles without port forwarding", value: connSSHIC},
 		item{title: "Quit", desc: "", value: "quit"},
 	}
 	// The platform is named here, on the one screen where it changes the decision, but nothing
