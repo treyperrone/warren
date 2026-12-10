@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -61,8 +62,9 @@ func TestSSHConfigBlock(t *testing.T) {
 	if strings.Contains(sshConfigBlock(fav, "u", "", "w", "windows"), "ControlMaster") {
 		t.Error("Windows OpenSSH has no ControlMaster; the block must leave it out")
 	}
-	withKey := sshConfigBlock(fav, "u", "/k/id_ed25519.pub", "w", "linux")
-	if !strings.Contains(withKey, `IdentityFile "/k/id_ed25519"`) || !strings.Contains(withKey, `--key "/k/id_ed25519.pub"`) {
+	pubPath := filepath.Join(t.TempDir(), "id_ed25519.pub")
+	withKey := sshConfigBlock(fav, "u", pubPath, "w", "linux")
+	if !strings.Contains(withKey, `IdentityFile "`+strings.TrimSuffix(pubPath, ".pub")+`"`) || !strings.Contains(withKey, `--key "`+pubPath+`"`) {
 		t.Errorf("long-lived key block:\n%s", withKey)
 	}
 }
@@ -115,5 +117,11 @@ func TestResetKnownHostsOnRepave(t *testing.T) {
 	}
 	if _, err := os.Stat(kh); !os.IsNotExist(err) {
 		t.Error("new instance id (repave): known_hosts should be emptied")
+	}
+}
+
+func TestAbsPathResolvesRelativeKeys(t *testing.T) {
+	if got := absPath("keys/id"); !filepath.IsAbs(got) {
+		t.Errorf("absPath(keys/id) = %q; ssh would resolve it from wherever it runs", got)
 	}
 }

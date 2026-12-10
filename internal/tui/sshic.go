@@ -86,7 +86,7 @@ func (m *Model) startSSHIC(user string) tea.Cmd {
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
 		stop()
 		_ = os.RemoveAll(dir)
-		return msgSSHICDone{name: name, user: user, err: sshFailure(err, tail.lastLine())}
+		return msgSSHICDone{name: name, user: user, err: sshFailure(err, tail.proxyLine())}
 	})
 }
 
@@ -105,6 +105,20 @@ func sshFailure(err error, lastLine string) error {
 		return errors.New(lastLine)
 	}
 	return err
+}
+
+// proxyLine is warren's own explanation when the proxy failed: ssh prints its generic "connection
+// closed" lines after it, so the last line alone would bury the reason.
+func (t *tailBuffer) proxyLine() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	lines := strings.Split(strings.TrimSpace(string(t.b)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if l := strings.TrimSpace(lines[i]); strings.HasPrefix(l, "warren ssh-proxy:") {
+			return l
+		}
+	}
+	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 // sshICArgs is the ssh command line: the ephemeral key only (IdentitiesOnly, so agent keys are

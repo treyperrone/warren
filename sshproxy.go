@@ -95,12 +95,33 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		return 2
 	}
 
+	fav, isFavorite := favoriteByNickname(a.target)
+
+	// Take hold of the shared key file before anything slow (SSO, DescribeInstances): ssh may
+	// already have read an existing key, and the last other connection closing in the meantime
+	// would delete it and leave this one to sign with a different key.
+	var keyConn *sshkey.Conn
+	if a.key == keyEphemeral {
+		out := a.identityOut
+		if out == "" {
+			out = defaultIdentityPath(a.target)
+		}
+		keyConn, err = sshkey.Join(out)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
+			return 1
+		}
+		defer keyConn.Release()
+		stopSignals := releaseOnSignal(keyConn.Release)
+		defer stopSignals()
+	}
+
 	var (
 		sess    *awsint.Session
 		favUser string
 		ref     = a.instance
 	)
-	if fav, ok := favoriteByNickname(a.target); ok {
+	if isFavorite {
 		sess, _, err = favoriteSession(ctx, fav)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
@@ -148,28 +169,24 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	}
 	push := func(pub string) error { return awsint.SendSSHPublicKey(ctx, sess, id, user, pub) }
 
-	if a.key == keyEphemeral {
-		out := a.identityOut
-		if out == "" {
-			out = defaultIdentityPath(a.target)
-			// The favorite's own known_hosts follows the instance it resolves to, so a repave
-			// (new id, new host key) is a fresh trust-on-first-use, not a hard failure.
-			if err := resetKnownHostsOnRepave(a.target, id); err != nil {
-				fmt.Fprintf(os.Stderr, "warren ssh-proxy: note: %v\n", err)
-			}
+	if isFavorite {
+		// The favorite's own known_hosts (named by its ssh-config block, whatever the key)
+		// follows the instance it resolves to, so a repave (new id, new host key) is a fresh
+		// trust-on-first-use, not a hard failure.
+		if err := resetKnownHostsOnRepave(a.target, id); err != nil {
+			fmt.Fprintf(os.Stderr, "warren ssh-proxy: note: %v\n", err)
 		}
-		// Written before the bridge starts; ssh reads its IdentityFile at login, which happens
-		// only once this process is bridging the session, so it never looks too early.
-		release, err := sshkey.Shared(out, push)
-		if err != nil {
+	}
+
+	if keyConn != nil {
+		// Written before the bridge starts; ssh reads a key that did not exist at its startup
+		// at login, which happens only once this process is bridging the session.
+		if err := keyConn.Push(push); err != nil {
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
 			return 1
 		}
-		defer release()
-		stopSignals := releaseOnSignal(release)
-		defer stopSignals()
 	} else {
-		pub, err := sshkey.ReadPublic(expandHome(a.key))
+		pub, err := sshkey.ReadPublic(absPath(a.key))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: --key: %v\n", err)
 			return 1
@@ -324,6 +341,16 @@ func defaultIdentityPath(name string) string {
 	return filepath.Join(homedir.Dir(), ".ssh", "warren", name)
 }
 
+// absPath expands ~ and makes p absolute. Paths written into ~/.ssh/config or passed through a
+// ProxyCommand are resolved from whatever directory ssh later runs in, not this one.
+func absPath(p string) string {
+	p = expandHome(p)
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return p
+}
+
 func expandHome(p string) string {
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		return filepath.Join(homedir.Dir(), strings.TrimPrefix(p, "~"))
@@ -391,8 +418,8 @@ func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) st
 	if key == "" {
 		fmt.Fprintf(&b, "  IdentityFile \"%s\"\n", sshPath(defaultIdentityPath(fav.Nickname)))
 	} else {
-		fmt.Fprintf(&b, "  IdentityFile \"%s\"\n", sshPath(strings.TrimSuffix(expandHome(key), ".pub")))
-		proxy += fmt.Sprintf(` --key "%s"`, expandHome(key))
+		fmt.Fprintf(&b, "  IdentityFile \"%s\"\n", sshPath(strings.TrimSuffix(absPath(key), ".pub")))
+		proxy += fmt.Sprintf(` --key "%s"`, absPath(key))
 	}
 	fmt.Fprintf(&b, "  IdentitiesOnly yes\n")
 	// The favorite follows a Name tag across repaves, and each rebuild has a new host key.

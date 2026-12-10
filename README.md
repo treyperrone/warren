@@ -335,8 +335,10 @@ connect without a port forward:
    has to cover the login.
 2. It opens `AWS-StartSSHSession` with the bundled plugin and bridges it to ssh as the
    ProxyCommand. No `aws` CLI and no separately installed plugin.
-3. The private key is deleted once those 60 seconds pass, or when the connection ends. Nothing
-   long-lived is needed in `~/.ssh`.
+3. The private key exists only while you are connected: connections open to the same favorite
+   at once share it (each pushes it again), and the last one to close deletes it, so the next
+   connection starts from a fresh key. From the TUI, each connection gets its own key in a
+   private temporary directory. Nothing long-lived is needed in `~/.ssh`.
 
 The OS user comes from `--user`, else the favorite's saved user, else the instance's
 **`ssh-user` tag**, else `ec2-user`. A role that pins `ec2:osuser` to one account is the usual
@@ -355,7 +357,10 @@ scp file.txt my-box:/tmp/
 The block runs `warren ssh-proxy my-box --user %r`, so `ssh other@my-box` asks for `other`. It
 sets `IdentitiesOnly` (so agent keys are not offered ahead of the one-time key and cut short by
 `MaxAuthTries`) and, outside Windows, connection sharing, so VS Code's burst of connections
-reuses one session.
+reuses one session. Each favorite keeps its own `known_hosts` under `~/.ssh/warren/`, emptied
+when its Name tag resolves to a new instance id, so a repaved box is trusted on first use instead
+of failing with "REMOTE HOST IDENTIFICATION HAS CHANGED"; a changed key on the same instance is
+still refused.
 
 To use a long-lived key instead, pass `--key ~/.ssh/id_ed25519` to `ssh-proxy` or `ssh-config`.
 Plain SSH that does not go through SSM is not touched: warren only runs for hosts whose

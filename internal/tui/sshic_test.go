@@ -58,3 +58,16 @@ func TestSSHFailureOnlyCountsSSHsOwnErrors(t *testing.T) {
 		t.Error("nil in, error out")
 	}
 }
+
+func TestProxyLinePrefersWarrensExplanation(t *testing.T) {
+	b := &tailBuffer{max: 4096}
+	_, _ = b.Write([]byte("warren ssh-proxy: this role can't push SSH keys\nkex_exchange_identification: Connection closed by remote host\nConnection closed by UNKNOWN port 65535\n"))
+	if got := b.proxyLine(); got != "warren ssh-proxy: this role can't push SSH keys" {
+		t.Errorf("proxyLine = %q", got)
+	}
+	plain := &tailBuffer{max: 64}
+	_, _ = plain.Write([]byte("ssh: Could not resolve hostname\n"))
+	if got := plain.proxyLine(); got != "ssh: Could not resolve hostname" {
+		t.Errorf("fallback = %q", got)
+	}
+}

@@ -1,11 +1,14 @@
 package sshkey
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,106 +44,160 @@ func PublicFromPrivate(path string) (string, error) {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), nil
 }
 
-// Timings for a key file shared by every connection to one favorite. Instance Connect honours a
-// pushed key for 60 s; the windows below keep a reused key well inside that.
 const (
-	// ReuseWindow: a key younger than this is reused (and pushed again) by the next connection
-	// instead of being replaced under a login that may still be reading it.
-	ReuseWindow = 30 * time.Second
-	// SafeDeleteAge: a connection that ends may delete the key once it is this old, by which
-	// time anyone who reused it (within ReuseWindow) has long since logged in.
-	SafeDeleteAge = 45 * time.Second
-	// Expiry: the key cannot authenticate anything after this, so it is removed regardless.
-	Expiry = 65 * time.Second
-
 	lockWait  = 10 * time.Second
 	lockStale = 15 * time.Second
 )
 
-// now is time.Now, replaceable in tests that need a key to be old without waiting for it.
-var now = time.Now
+// Conn is one connection's hold on a favorite's shared key file.
+//
+// Every connection to one favorite uses the same file, because ssh's IdentityFile is fixed per
+// Host. Two facts about ssh shape the rules:
+//
+//   - If the file does not exist when ssh starts, ssh reads it at login, which is after the
+//     proxy has written it (checked against OpenSSH 10.0).
+//   - If it DOES exist, ssh reads its public half at startup, before the proxy runs. Replacing
+//     the key after that point makes ssh offer one key and sign with another.
+//
+// So the key is never replaced while it exists: a connection reuses whatever key is there and
+// pushes it again (Instance Connect accepts a key for 60 s from each push). Each connection
+// registers itself (Join) as early as possible, and the last one to close deletes the file, so
+// between sessions nothing is on disk and the next connection starts from a fresh key. A lock
+// serialises all of this.
+type Conn struct {
+	path, users, me string
+	done            bool
+}
 
-// Shared provides the ephemeral key at path for one connection and pushes its public half.
-//
-// Several connections to one favorite share the file, because ssh's IdentityFile is fixed per
-// Host and has no per-connection token. Without coordination they overwrite and delete each
-// other's key mid-login (VS Code opens several at once). So: a lock serialises "choose a key and
-// push it"; a fresh key is reused rather than replaced; and a connection only ever deletes the
-// file if it still holds the key it saw, and only once nobody can still be logging in with it.
-//
-// release is safe to call more than once. Leftover files are harmless: the key was never in any
-// authorized_keys, and Instance Connect stopped honouring it after 60 s.
-func Shared(path string, push func(pub string) error) (release func(), err error) {
+// Join registers a connection. Call it first thing, before any slow work: the key must not be
+// deleted between ssh starting (and perhaps preloading it) and this connection taking hold.
+func Join(path string) (*Conn, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	unlock, err := lock(path + ".lock")
+	// pid first, so a registration left by a killed process can be recognised as dead; a random
+	// suffix, so two connections in one process (tests, or a future in-process caller) differ.
+	suffix := make([]byte, 4)
+	_, _ = rand.Read(suffix)
+	c := &Conn{path: path, users: path + ".users"}
+	c.me = filepath.Join(c.users, strconv.Itoa(os.Getpid())+"-"+hex.EncodeToString(suffix))
+	err := withLock(path+".lock", func() error {
+		if err := os.MkdirAll(c.users, 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(c.me, nil, 0o600)
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
-
-	var pub string
-	if fi, err := os.Stat(path); err == nil && now().Sub(fi.ModTime()) < ReuseWindow {
-		pub, _ = PublicFromPrivate(path)
-	}
-	if pub == "" {
-		pair, err := Ephemeral("warren-ephemeral")
-		if err != nil {
-			return nil, err
-		}
-		if err := WritePrivate(path, pair.PrivatePEM); err != nil {
-			return nil, err
-		}
-		// Read back rather than using pair.AuthorizedKey, so a new key and a reused one are
-		// pushed in the same form.
-		if pub, err = PublicFromPrivate(path); err != nil {
-			return nil, err
-		}
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	written := fi.ModTime()
-	if err := push(pub); err != nil {
-		return nil, err
-	}
-
-	removeIfOurs := func(minAge time.Duration) {
-		fi, err := os.Stat(path)
-		if err != nil || !fi.ModTime().Equal(written) || now().Sub(written) < minAge {
-			return
-		}
-		_ = os.Remove(path)
-	}
-	timer := time.AfterFunc(time.Until(written.Add(Expiry)), func() { removeIfOurs(0) })
-	return func() {
-		timer.Stop()
-		removeIfOurs(SafeDeleteAge)
-	}, nil
+	return c, nil
 }
 
-// lock takes an exclusive lock file, waiting for a holder to finish and breaking a lock left by
-// a process that died holding it.
-func lock(path string) (func(), error) {
+// Push uses the key in the file, creating one only if there is none, and pushes its public half.
+func (c *Conn) Push(push func(pub string) error) error {
+	return withLock(c.path+".lock", func() error {
+		pub, err := PublicFromPrivate(c.path)
+		if err != nil {
+			// Absent (the normal case: no other connection open) or unreadable. A file warren
+			// cannot parse is no use to anyone; replace it.
+			pair, err := Ephemeral("warren-ephemeral")
+			if err != nil {
+				return err
+			}
+			if err := WritePrivate(c.path, pair.PrivatePEM); err != nil {
+				return err
+			}
+			if pub, err = PublicFromPrivate(c.path); err != nil {
+				return err
+			}
+		}
+		return push(pub)
+	})
+}
+
+// Release deregisters the connection; the last one out deletes the key. Safe to call twice.
+func (c *Conn) Release() {
+	if c == nil || c.done {
+		return
+	}
+	c.done = true
+	_ = withLock(c.path+".lock", func() error { return leave(c.path, c.users, c.me) })
+}
+
+// Shared is Join then Push, for callers with nothing slow in between.
+func Shared(path string, push func(pub string) error) (release func(), err error) {
+	c, err := Join(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.Push(push); err != nil {
+		c.Release()
+		return nil, err
+	}
+	return c.Release, nil
+}
+
+// leave deregisters this connection and deletes the key once no live connection holds it.
+// Registrations left by a process that was killed outright are swept here, by pid.
+func leave(path, users, me string) error {
+	_ = os.Remove(me)
+	entries, err := os.ReadDir(users)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, e := range entries {
+		pidPart, _, _ := strings.Cut(e.Name(), "-")
+		pid, err := strconv.Atoi(pidPart)
+		if err != nil || !processAlive(pid) {
+			_ = os.Remove(filepath.Join(users, e.Name()))
+			continue
+		}
+		return nil // someone is still connected with this key
+	}
+	_ = os.Remove(path)
+	_ = os.Remove(users)
+	return nil
+}
+
+// withLock runs fn holding an exclusive lock file. A lock older than lockStale was left by a
+// process that died holding it; it is taken over by renaming it away first, which only one
+// waiter can win, and the lock is only ever removed by the holder whose token it contains.
+func withLock(path string, fn func() error) error {
+	tokenBytes := make([]byte, 8)
+	_, _ = rand.Read(tokenBytes)
+	token := hex.EncodeToString(tokenBytes)
+
 	deadline := time.Now().Add(lockWait)
 	for {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
-			_ = f.Close()
-			return func() { _ = os.Remove(path) }, nil
+			_, werr := f.WriteString(token)
+			cerr := f.Close()
+			if werr != nil || cerr != nil {
+				_ = os.Remove(path)
+				return errors.Join(werr, cerr)
+			}
+			break
 		}
 		if !errors.Is(err, os.ErrExist) {
-			return nil, err
+			return err
 		}
 		if fi, serr := os.Stat(path); serr == nil && time.Since(fi.ModTime()) > lockStale {
-			_ = os.Remove(path)
+			stale := path + ".stale-" + token
+			if os.Rename(path, stale) == nil {
+				_ = os.Remove(stale)
+			}
 			continue
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("another warren ssh-proxy holds %s", path)
+			return fmt.Errorf("another warren ssh-proxy holds %s", path)
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
+	defer func() {
+		if b, err := os.ReadFile(path); err == nil && string(b) == token {
+			_ = os.Remove(path)
+		}
+	}()
+	return fn()
 }
