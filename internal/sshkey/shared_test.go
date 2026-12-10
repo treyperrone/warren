@@ -123,28 +123,40 @@ func TestSharedFailedPushIsReportedAndLeavesNothing(t *testing.T) {
 	if _, err := Shared(path, func(string) error { return want }); !errors.Is(err, want) {
 		t.Errorf("got %v", err)
 	}
-	for _, p := range []string{path, path + ".lock", path + ".users"} {
+	for _, p := range []string{path, path + ".users"} {
 		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s left behind after a failed push", filepath.Base(p))
 		}
 	}
 }
 
-func TestWithLockBreaksAStaleLockAndKeepsOthersLocks(t *testing.T) {
+func TestWithLockExcludesAndSurvivesAKilledHolder(t *testing.T) {
 	lock := filepath.Join(t.TempDir(), "x.lock")
-	_ = os.WriteFile(lock, []byte("dead holder"), 0o600)
-	old := time.Now().Add(-lockStale - time.Second)
-	_ = os.Chtimes(lock, old, old)
-	ran := false
-	if err := withLock(lock, func() error {
-		ran = true
-		// Someone else's lock appears (a waiter that broke ours): ours must not remove it.
-		return os.WriteFile(lock, []byte("other holder"), 0o600)
-	}); err != nil || !ran {
-		t.Fatalf("stale lock not taken over: %v", err)
+	inside := make(chan struct{})
+	leave := make(chan struct{})
+	go func() {
+		_ = withLock(lock, func() error { close(inside); <-leave; return nil })
+	}()
+	<-inside
+	entered := make(chan struct{})
+	go func() {
+		_ = withLock(lock, func() error { close(entered); return nil })
+	}()
+	select {
+	case <-entered:
+		t.Fatal("two holders inside the lock at once")
+	case <-time.After(200 * time.Millisecond):
 	}
-	if b, _ := os.ReadFile(lock); string(b) != "other holder" {
-		t.Error("removed a lock it no longer owned")
+	close(leave)
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("waiter never got the lock after the holder left")
+	}
+	// A lock file left on disk (a holder killed outright) is not a held lock: the OS lock
+	// died with the process, so the next caller goes straight in.
+	if err := withLock(lock, func() error { return nil }); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -163,10 +175,8 @@ func TestReleaseFromTwoGoroutinesFinishesCleanupBeforeEitherReturns(t *testing.T
 		go func() { defer wg.Done(); c.Release() }()
 	}
 	wg.Wait()
-	for _, p := range []string{path, path + ".lock"} {
-		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s left behind", filepath.Base(p))
-		}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Error("key left behind")
 	}
 }
 
@@ -271,5 +281,23 @@ func TestAJoinDuringTheGraceKeepsTheKey(t *testing.T) {
 	b.Release()
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Error("key outlived its last connection")
+	}
+}
+
+func TestPrivateConnSkipsTheGrace(t *testing.T) {
+	old := releaseGrace
+	releaseGrace = 2 * time.Second
+	defer func() { releaseGrace = old }()
+	path := filepath.Join(t.TempDir(), "id")
+	c, _ := Join(path)
+	c.Private()
+	_ = c.Push(func(string) error { return nil })
+	start := time.Now()
+	c.Release()
+	if time.Since(start) > time.Second {
+		t.Error("a private (per-connection) key waited out the shared grace; it stalls the TUI")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Error("private key not deleted")
 	}
 }

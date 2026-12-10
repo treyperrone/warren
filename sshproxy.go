@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -117,6 +118,10 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	if a.key == keyEphemeral {
 		out := a.identityOut
 		if out == "" {
+			if strings.ContainsAny(a.target, `/\`) || strings.Contains(a.target, "..") {
+				fmt.Fprintf(os.Stderr, "warren ssh-proxy: %q can't name a key file\n", a.target)
+				return 2
+			}
 			out = defaultIdentityPath(a.target)
 		}
 		keyConn, err = sshkey.Join(out)
@@ -124,7 +129,9 @@ func runSSHProxy(ctx context.Context, args []string) int {
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
 			return 1
 		}
-		defer keyConn.Release()
+		if a.identityOut != "" {
+			keyConn.Private() // the TUI's per-connection path: nobody else reads it
+		}
 	}
 	// The plugin, once started, is killed too: os.Exit in the handler would otherwise leave it
 	// holding ssh's pipes.
@@ -136,6 +143,11 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		keyConn.Release()
 	})
 	defer stopSignals()
+	// Deferred after stopSignals so it runs FIRST: the handler must still be installed while
+	// Release waits out its grace, or ssh's SIGHUP in that window would kill the process
+	// mid-cleanup and leave the key behind. (A signal then calls Release too; sync.Once makes
+	// it wait for this one to finish.)
+	defer keyConn.Release()
 
 	var (
 		sess    *awsint.Session
@@ -253,11 +265,13 @@ func onSignal(cleanup func()) (stop func()) {
 	}
 }
 
+// instanceIDPattern is an EC2 instance id: i- and 8 or 17 hex digits. A loose "i-" prefix would
+// take a Name tag like "i-web-prod" for an id, and let path syntax through to the key file name.
+var instanceIDPattern = regexp.MustCompile(`^i-[0-9a-f]{8}([0-9a-f]{9})?$`)
+
 // isInstanceID accepts EC2 ids only. SSM hybrid ids (mi-) are excluded on purpose: EC2 Instance
 // Connect cannot push a key to a managed instance, so one could never connect this way.
-func isInstanceID(s string) bool {
-	return strings.HasPrefix(s, "i-")
-}
+func isInstanceID(s string) bool { return instanceIDPattern.MatchString(s) }
 
 // ambientSession resolves credentials and region the way any SDK would: environment, a
 // credential endpoint, or AWS_PROFILE.
@@ -541,7 +555,8 @@ var shadowingKeys = map[string]bool{
 // block relies on, so --write can warn instead of silently losing to them.
 func shadowingWildcards(config string) []string {
 	var found []string
-	var inWildcard string
+	// Options before the first Host line apply to every host, ahead of any block.
+	inWildcard := "(options before the first Host line)"
 	seen := map[string]bool{}
 	for _, line := range strings.Split(config, "\n") {
 		kw, args := sshConfigLine(line)

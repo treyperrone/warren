@@ -3,7 +3,6 @@ package sshkey
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,13 +52,9 @@ const ownedSuffix = ".warren"
 // connection's ssh has just started and read it but its proxy has not registered yet.
 var releaseGrace = 3 * time.Second
 
-// The lock is only ever held for local file work (never across a network call), so a healthy
-// holder is done in milliseconds. lockWait outlasts lockStale so a waiter behind a lock left by a
-// killed process takes it over instead of giving up first.
-const (
-	lockStale = 10 * time.Second
-	lockWait  = 15 * time.Second
-)
+// The lock is only ever held for local file work (never across a network call), so a holder is
+// done in milliseconds; lockWait is generous only to ride out a slow disk.
+const lockWait = 15 * time.Second
 
 // Conn is one connection's hold on a favorite's shared key file.
 //
@@ -79,7 +74,13 @@ const (
 type Conn struct {
 	path, users, me string
 	once            sync.Once
+	grace           time.Duration
 }
+
+// Private marks the key path as this connection's alone (the TUI's per-connection temporary
+// directory): nobody else can be reading it, so Release deletes it at once instead of waiting
+// out the grace, which would only hold ssh's stderr open and stall the caller's screen.
+func (c *Conn) Private() { c.grace = 0 }
 
 // Join registers a connection. Call it first thing, before any slow work: the key must not be
 // deleted between ssh starting (and perhaps preloading it) and this connection taking hold.
@@ -91,7 +92,7 @@ func Join(path string) (*Conn, error) {
 	// suffix, so two connections in one process (tests, or a future in-process caller) differ.
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
-	c := &Conn{path: path, users: path + ".users"}
+	c := &Conn{path: path, users: path + ".users", grace: releaseGrace}
 	c.me = filepath.Join(c.users, strconv.Itoa(os.Getpid())+"-"+hex.EncodeToString(suffix))
 	err := withLock(path+".lock", func() error {
 		if err := os.MkdirAll(c.users, 0o700); err != nil {
@@ -168,7 +169,7 @@ func (c *Conn) Release() {
 			return
 		}
 		// Last one out. Wait briefly, outside the lock, then delete only if nobody joined.
-		time.Sleep(releaseGrace)
+		time.Sleep(c.grace)
 		_ = withLock(c.path+".lock", func() error { return leave(c.path, c.users, c.me) })
 	})
 }
@@ -217,45 +218,29 @@ func sweepDead(users string) int {
 	return live
 }
 
-// withLock runs fn holding an exclusive lock file. A lock older than lockStale was left by a
-// process that died holding it; it is taken over by renaming it away first, which only one
-// waiter can win, and the lock is only ever removed by the holder whose token it contains.
+// withLock runs fn holding an exclusive OS lock on path (flock / LockFileEx). The lock file is
+// never deleted: removing it while another process waits on the old inode is exactly the race a
+// file lock exists to avoid. It is an empty file and costs nothing to leave.
 func withLock(path string, fn func() error) error {
-	tokenBytes := make([]byte, 8)
-	_, _ = rand.Read(tokenBytes)
-	token := hex.EncodeToString(tokenBytes)
-
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
 	deadline := time.Now().Add(lockWait)
 	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, werr := f.WriteString(token)
-			cerr := f.Close()
-			if werr != nil || cerr != nil {
-				_ = os.Remove(path)
-				return errors.Join(werr, cerr)
-			}
-			break
-		}
-		if !errors.Is(err, os.ErrExist) {
+		ok, err := tryLock(f)
+		if err != nil {
 			return err
 		}
-		if fi, serr := os.Stat(path); serr == nil && time.Since(fi.ModTime()) > lockStale {
-			stale := path + ".stale-" + token
-			if os.Rename(path, stale) == nil {
-				_ = os.Remove(stale)
-			}
-			continue
+		if ok {
+			break
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("another warren ssh-proxy holds %s", path)
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 	}
-	defer func() {
-		if b, err := os.ReadFile(path); err == nil && string(b) == token {
-			_ = os.Remove(path)
-		}
-	}()
+	defer unlock(f)
 	return fn()
 }

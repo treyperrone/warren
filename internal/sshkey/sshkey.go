@@ -89,6 +89,15 @@ func ReadPublic(path string) (string, error) {
 	}
 	key, comment, _, _, err := ssh.ParseAuthorizedKey(data)
 	if err != nil {
+		// A private key with no .pub beside it: take the public half from the key itself.
+		if !strings.HasSuffix(path, ".pub") {
+			if pub, perr := PublicFromPrivate(path); perr == nil {
+				return pub, nil
+			} else if _, ok := perr.(*ssh.PassphraseMissingError); ok {
+				return "", fmt.Errorf("%s is passphrase-protected and has no .pub beside it; "+
+					"create one with: ssh-keygen -y -f %s > %s.pub", path, path, path)
+			}
+		}
 		return "", fmt.Errorf("%s is not an SSH public key: %w", path, err)
 	}
 	out := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))

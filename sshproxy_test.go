@@ -95,11 +95,21 @@ func TestShadowingWildcards(t *testing.T) {
 	if len(got) != 1 || got[0] != "*" {
 		t.Errorf("got %q, want only the Host * that sets User", got)
 	}
+	if g := shadowingWildcards("StrictHostKeyChecking yes\nHost web\n  User a\n"); len(g) != 1 {
+		t.Errorf("options before the first Host line apply to every host; got %q", g)
+	}
 }
 
 func TestIsInstanceIDRejectsManagedInstances(t *testing.T) {
-	if !isInstanceID("i-0abc") || isInstanceID("mi-0abc") || isInstanceID("web-01") {
-		t.Error("i- only: Instance Connect cannot push keys to SSM managed instances")
+	for _, ok := range []string{"i-0123abcd", "i-0123456789abcdef0"} {
+		if !isInstanceID(ok) {
+			t.Errorf("%s rejected", ok)
+		}
+	}
+	for _, bad := range []string{"mi-0123456789abcdef0", "web-01", "i-web-prod", "i-x/../../foo", "i-0123abc"} {
+		if isInstanceID(bad) {
+			t.Errorf("%s accepted as an EC2 instance id", bad)
+		}
 	}
 }
 

@@ -84,3 +84,19 @@ func TestReadPublicRejectsNonKeys(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestReadPublicFallsBackToThePrivateKeyWithoutAPub(t *testing.T) {
+	p, _ := Ephemeral("")
+	path := filepath.Join(t.TempDir(), "work_key")
+	if err := os.WriteFile(path, p.PrivatePEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadPublic(path)
+	if err != nil {
+		t.Fatalf("private key with no .pub: %v", err)
+	}
+	want, _ := PublicFromPrivate(path)
+	if got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
