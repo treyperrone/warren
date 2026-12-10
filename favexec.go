@@ -38,7 +38,12 @@ func favoriteByNickname(name string) (browser.Favorite, bool) {
 func runFavorite(ctx context.Context, fav browser.Favorite, run invocation) int {
 	sess, fetch, err := favoriteSession(ctx, fav)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		var lr loginRequiredError
+		if errors.As(err, &lr) {
+			fmt.Fprintln(os.Stderr, err)
+		} else {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		}
 		return 1
 	}
 
@@ -85,7 +90,7 @@ func runFavorite(ctx context.Context, fav browser.Favorite, run invocation) int 
 func favoriteSession(ctx context.Context, fav browser.Favorite) (*awsint.Session, func(context.Context) (*awsint.Session, error), error) {
 	sessions, _, err := awsint.ParseConfig()
 	if err != nil {
-		return nil, nil, fmt.Errorf("error: %w", err)
+		return nil, nil, err
 	}
 	var ssoCfg *awsint.SSOSessionConfig
 	for i := range sessions {
@@ -95,8 +100,8 @@ func favoriteSession(ctx context.Context, fav browser.Favorite) (*awsint.Session
 		}
 	}
 	if ssoCfg == nil {
-		return nil, nil, fmt.Errorf("favorite %s points at %s, which no [sso-session] in ~/.aws/config uses anymore",
-			fav.Nickname, fav.StartURL)
+		return nil, nil, loginRequiredError{fmt.Sprintf("favorite %s points at %s, which no [sso-session] in ~/.aws/config uses anymore",
+			fav.Nickname, fav.StartURL)}
 	}
 
 	fetch := func(ctx context.Context) (*awsint.Session, error) {
@@ -115,10 +120,16 @@ func favoriteSession(ctx context.Context, fav browser.Favorite) (*awsint.Session
 
 	sess, err := fetch(ctx)
 	if errors.Is(err, awsint.ErrLoginRequired) {
-		return nil, nil, fmt.Errorf("%s needs a sign-in first — run: warren login %s", fav.Nickname, ssoCfg.Name)
+		return nil, nil, loginRequiredError{fmt.Sprintf("%s needs a sign-in first — run: warren login %s", fav.Nickname, ssoCfg.Name)}
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("error: %w", err)
+		return nil, nil, err
 	}
 	return sess, fetch, nil
 }
+
+// loginRequiredError is a favoriteSession failure that is already a complete instruction to the
+// user, printed as-is rather than behind an "error:" prefix.
+type loginRequiredError struct{ msg string }
+
+func (e loginRequiredError) Error() string { return e.msg }

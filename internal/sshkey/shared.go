@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -44,9 +45,12 @@ func PublicFromPrivate(path string) (string, error) {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), nil
 }
 
+// The lock is only ever held for local file work (never across a network call), so a healthy
+// holder is done in milliseconds. lockWait outlasts lockStale so a waiter behind a lock left by a
+// killed process takes it over instead of giving up first.
 const (
-	lockWait  = 10 * time.Second
-	lockStale = 15 * time.Second
+	lockStale = 10 * time.Second
+	lockWait  = 15 * time.Second
 )
 
 // Conn is one connection's hold on a favorite's shared key file.
@@ -66,7 +70,7 @@ const (
 // serialises all of this.
 type Conn struct {
 	path, users, me string
-	done            bool
+	once            sync.Once
 }
 
 // Join registers a connection. Call it first thing, before any slow work: the key must not be
@@ -85,6 +89,11 @@ func Join(path string) (*Conn, error) {
 		if err := os.MkdirAll(c.users, 0o700); err != nil {
 			return err
 		}
+		// Sweep registrations of killed proxies (SIGKILL, or Windows ending the ProxyCommand
+		// without a chance to clean up), so a reused pid cannot keep them alive for long. The
+		// key itself is kept: ssh may already have read it, so it is reused, and deleted when
+		// this connection, the new last one, closes.
+		sweepDead(c.users)
 		return os.WriteFile(c.me, nil, 0o600)
 	})
 	if err != nil {
@@ -94,9 +103,15 @@ func Join(path string) (*Conn, error) {
 }
 
 // Push uses the key in the file, creating one only if there is none, and pushes its public half.
+//
+// The lock covers choosing the key, not the push: SendSSHPublicKey is a network call with
+// retries, and other connections must not time out behind it. Join already keeps the file from
+// being deleted or replaced while this connection is registered.
 func (c *Conn) Push(push func(pub string) error) error {
-	return withLock(c.path+".lock", func() error {
-		pub, err := PublicFromPrivate(c.path)
+	var pub string
+	err := withLock(c.path+".lock", func() error {
+		var err error
+		pub, err = PublicFromPrivate(c.path)
 		if err != nil {
 			// Absent (the normal case: no other connection open) or unreadable. A file warren
 			// cannot parse is no use to anyone; replace it.
@@ -111,17 +126,24 @@ func (c *Conn) Push(push func(pub string) error) error {
 				return err
 			}
 		}
-		return push(pub)
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return push(pub)
 }
 
-// Release deregisters the connection; the last one out deletes the key. Safe to call twice.
+// Release deregisters the connection; the last one out deletes the key. Safe to call more than
+// once and from several goroutines (a signal handler and a deferred call): a second caller waits
+// until the first has finished, so neither returns, and lets the process exit, mid-cleanup.
 func (c *Conn) Release() {
-	if c == nil || c.done {
+	if c == nil {
 		return
 	}
-	c.done = true
-	_ = withLock(c.path+".lock", func() error { return leave(c.path, c.users, c.me) })
+	c.once.Do(func() {
+		_ = withLock(c.path+".lock", func() error { return leave(c.path, c.users, c.me) })
+	})
 }
 
 // Shared is Join then Push, for callers with nothing slow in between.
@@ -141,10 +163,18 @@ func Shared(path string, push func(pub string) error) (release func(), err error
 // Registrations left by a process that was killed outright are swept here, by pid.
 func leave(path, users, me string) error {
 	_ = os.Remove(me)
-	entries, err := os.ReadDir(users)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if sweepDead(users) > 0 {
+		return nil // someone is still connected with this key
 	}
+	_ = os.Remove(path)
+	_ = os.Remove(users)
+	return nil
+}
+
+// sweepDead removes registrations whose process is gone and returns how many live ones remain.
+func sweepDead(users string) int {
+	entries, _ := os.ReadDir(users)
+	live := 0
 	for _, e := range entries {
 		pidPart, _, _ := strings.Cut(e.Name(), "-")
 		pid, err := strconv.Atoi(pidPart)
@@ -152,11 +182,9 @@ func leave(path, users, me string) error {
 			_ = os.Remove(filepath.Join(users, e.Name()))
 			continue
 		}
-		return nil // someone is still connected with this key
+		live++
 	}
-	_ = os.Remove(path)
-	_ = os.Remove(users)
-	return nil
+	return live
 }
 
 // withLock runs fn holding an exclusive lock file. A lock older than lockStale was left by a

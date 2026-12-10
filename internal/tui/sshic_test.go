@@ -71,3 +71,49 @@ func TestProxyLinePrefersWarrensExplanation(t *testing.T) {
 		t.Errorf("fallback = %q", got)
 	}
 }
+
+func TestSelectInstanceKeepsTagsForTheSSHUserTag(t *testing.T) {
+	m := platformListModel(t)
+	m.instances[1].Tags["ssh-user"] = "kali"
+	m.selectInstance("i-0lin")
+	if m.selInstance == nil || m.selInstance.Tags["ssh-user"] != "kali" {
+		t.Fatalf("selected instance lost its tags: %+v", m.selInstance)
+	}
+}
+
+func TestConnTypeListKeepsRDPOnRowTwo(t *testing.T) {
+	m := platformListModel(t)
+	m.selectInstance("i-0lin")
+	items := m.list.Items()
+	if it, ok := items[2].(item); !ok || it.value != "rdp" {
+		t.Errorf("row 2 is %v; a paused RDP favorite parks the cursor there", items[2])
+	}
+	var found bool
+	for _, li := range items {
+		if it, ok := li.(item); ok && it.value == connSSHIC {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("SSH (Instance Connect) is not offered")
+	}
+}
+
+func TestSSHICArgsTurnOffConnectionSharing(t *testing.T) {
+	line := strings.Join(sshICArgs("w", "i-1", "u", "k"), " ")
+	for _, want := range []string{"ControlMaster=no", "ControlPath=none"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("%q lacks %q: a user's Host * ControlPersist would hang warren's screen", line, want)
+		}
+	}
+}
+
+func TestSSHFailureCountsAKilledSSH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh and signals")
+	}
+	killed := exec.Command("sh", "-c", "kill -TERM $$").Run()
+	if sshFailure(killed, "") == nil {
+		t.Error("an ssh killed by a signal was reported as a good session")
+	}
+}

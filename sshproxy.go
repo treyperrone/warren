@@ -268,16 +268,23 @@ func ambientSession(ctx context.Context) (*awsint.Session, error) {
 // helps nobody. An id is usable without the lookup, so a role that cannot DescribeInstances
 // still connects; it just loses the ssh-user tag.
 func resolveInstance(ctx context.Context, sess *awsint.Session, ref string) (string, map[string]string, error) {
+	if isInstanceID(ref) {
+		inst, ok, err := awsint.DescribeInstance(ctx, sess, ref)
+		switch {
+		case err != nil:
+			return ref, nil, nil // no DescribeInstances permission: connect without the tag
+		case !ok:
+			return "", nil, fmt.Errorf("%s is not a running instance in %s", ref, sess.Region)
+		}
+		return inst.ID, inst.Tags, nil
+	}
 	instances, err := awsint.ListInstances(ctx, sess)
 	if err != nil {
-		if isInstanceID(ref) {
-			return ref, nil, nil
-		}
 		return "", nil, fmt.Errorf("looking up %s: %w", ref, err)
 	}
 	var matches []awsint.Instance
 	for _, inst := range instances {
-		if inst.ID == ref || inst.Name == ref {
+		if inst.Name == ref {
 			matches = append(matches, inst)
 		}
 	}
@@ -285,9 +292,6 @@ func resolveInstance(ctx context.Context, sess *awsint.Session, ref string) (str
 	case 1:
 		return matches[0].ID, matches[0].Tags, nil
 	case 0:
-		if isInstanceID(ref) {
-			return "", nil, fmt.Errorf("%s is not a running instance in %s", ref, sess.Region)
-		}
 		return "", nil, fmt.Errorf("no running instance named %s in %s", ref, sess.Region)
 	default:
 		return "", nil, fmt.Errorf("%d running instances are named %s; use the instance id", len(matches), ref)

@@ -147,3 +147,81 @@ func TestWithLockBreaksAStaleLockAndKeepsOthersLocks(t *testing.T) {
 		t.Error("removed a lock it no longer owned")
 	}
 }
+
+func TestReleaseFromTwoGoroutinesFinishesCleanupBeforeEitherReturns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "box")
+	c, err := Join(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Push(func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); c.Release() }()
+	}
+	wg.Wait()
+	for _, p := range []string{path, path + ".lock"} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s left behind", filepath.Base(p))
+		}
+	}
+}
+
+func TestPushDoesNotHoldTheLockAcrossTheNetworkCall(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "box")
+	a, _ := Join(path)
+	inPush := make(chan struct{})
+	unblock := make(chan struct{})
+	go func() {
+		_ = a.Push(func(string) error { close(inPush); <-unblock; return nil })
+	}()
+	<-inPush
+	// While A's (slow) push is in flight, B must be able to join and push the same key.
+	done := make(chan error, 1)
+	go func() {
+		b, err := Join(path)
+		if err == nil {
+			err = b.Push(func(string) error { return nil })
+			b.Release()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a second connection was blocked behind another's SendSSHPublicKey")
+	}
+	close(unblock)
+	a.Release()
+}
+
+func TestJoinSweepsDeadRegistrationsButKeepsTheKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "box")
+	a, _ := Join(path)
+	_ = a.Push(func(string) error { return nil })
+	before, _ := PublicFromPrivate(path)
+	// a was "killed": its registration stays, its process is gone (fake a dead pid).
+	_ = os.Rename(a.me, filepath.Join(a.users, "2147483646-dead"))
+	b, err := Join(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(a.users, "2147483646-dead")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("Join did not sweep a dead registration")
+	}
+	var pushed string
+	_ = b.Push(func(p string) error { pushed = p; return nil })
+	if pushed != before {
+		t.Error("a leftover key must be reused (ssh may have preloaded it), not replaced")
+	}
+	b.Release()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Error("the leftover key outlived the connection that inherited it")
+	}
+}

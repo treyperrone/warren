@@ -114,28 +114,7 @@ func ListInstances(ctx context.Context, sess *Session) ([]Instance, error) {
 		}
 		for _, r := range out.Reservations {
 			for _, i := range r.Instances {
-				inst := Instance{
-					ID:              aws.ToString(i.InstanceId),
-					PrivateIP:       aws.ToString(i.PrivateIpAddress),
-					Type:            string(i.InstanceType),
-					Name:            "(no name)",
-					PlatformDetails: aws.ToString(i.PlatformDetails),
-					Platform:        platformOf(string(i.Platform), aws.ToString(i.PlatformDetails)),
-					Tags:            make(map[string]string, len(i.Tags)),
-				}
-				for _, tag := range i.Tags {
-					k, v := aws.ToString(tag.Key), aws.ToString(tag.Value)
-					if k == "" {
-						continue
-					}
-					inst.Tags[k] = v
-					// An empty Name tag is no better than no Name tag; keep the placeholder
-					// so the row does not render as a blank title.
-					if k == "Name" && v != "" {
-						inst.Name = v
-					}
-				}
-				instances = append(instances, inst)
+				instances = append(instances, instanceFrom(i))
 			}
 		}
 	}
@@ -143,4 +122,61 @@ func ListInstances(ctx context.Context, sess *Session) ([]Instance, error) {
 		return instances[i].Name < instances[j].Name
 	})
 	return instances, nil
+}
+
+// instanceFrom converts one DescribeInstances result into an Instance.
+func instanceFrom(i types.Instance) Instance {
+	inst := Instance{
+		ID:              aws.ToString(i.InstanceId),
+		PrivateIP:       aws.ToString(i.PrivateIpAddress),
+		Type:            string(i.InstanceType),
+		Name:            "(no name)",
+		PlatformDetails: aws.ToString(i.PlatformDetails),
+		Platform:        platformOf(string(i.Platform), aws.ToString(i.PlatformDetails)),
+		Tags:            make(map[string]string, len(i.Tags)),
+	}
+	for _, tag := range i.Tags {
+		k, v := aws.ToString(tag.Key), aws.ToString(tag.Value)
+		if k == "" {
+			continue
+		}
+		inst.Tags[k] = v
+		// An empty Name tag is no better than no Name tag; keep the placeholder
+		// so the row does not render as a blank title.
+		if k == "Name" && v != "" {
+			inst.Name = v
+		}
+	}
+	return inst
+}
+
+// DescribeInstance looks up one running instance by id: a single call, where ListInstances pages
+// through the whole region. ok is false when no running instance has that id.
+func DescribeInstance(ctx context.Context, sess *Session, id string) (inst Instance, ok bool, err error) {
+	cfg, err := config.LoadDefaultConfig(ctx,
+		config.WithRegion(sess.Region),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
+			sess.AccessKeyID, sess.SecretAccessKey, sess.SessionToken,
+		)),
+	)
+	if err != nil {
+		return Instance{}, false, err
+	}
+	// A filter, not InstanceIds: an unknown id in InstanceIds is an error, where a filter that
+	// matches nothing is simply an empty answer.
+	out, err := ec2.NewFromConfig(cfg).DescribeInstances(ctx, &ec2.DescribeInstancesInput{
+		Filters: []types.Filter{
+			{Name: aws.String("instance-id"), Values: []string{id}},
+			{Name: aws.String("instance-state-name"), Values: []string{"running"}},
+		},
+	})
+	if err != nil {
+		return Instance{}, false, fmt.Errorf("describe instance: %w", err)
+	}
+	for _, r := range out.Reservations {
+		for _, i := range r.Instances {
+			return instanceFrom(i), true, nil
+		}
+	}
+	return Instance{}, false, nil
 }

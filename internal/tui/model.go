@@ -857,6 +857,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.screen = screenInstance
 
 	case msgSSHICDone:
+		m.endCredRefresh()
 		if msg.err != nil {
 			m.err = fmt.Errorf("ssh to %s: %w", msg.name, msg.err)
 		} else {
@@ -1519,6 +1520,8 @@ func (m *Model) selectInstance(id string) tea.Cmd {
 				Type:            inst.Type,
 				Platform:        inst.Platform,
 				PlatformDetails: inst.PlatformDetails,
+				// SSH (Instance Connect) reads the ssh-user tag from here.
+				Tags: inst.Tags,
 			}
 			m.buildConnTypeList()
 			m.screen = screenConnType

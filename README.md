@@ -338,7 +338,9 @@ connect without a port forward:
 3. The private key exists only while you are connected: connections open to the same favorite
    at once share it (each pushes it again), and the last one to close deletes it, so the next
    connection starts from a fresh key. From the TUI, each connection gets its own key in a
-   private temporary directory. Nothing long-lived is needed in `~/.ssh`.
+   private temporary directory. Nothing long-lived is needed in `~/.ssh`. (If a proxy is killed
+   outright, its key stays until the next connection to that favorite closes. That key can't log
+   in on its own: Instance Connect stops accepting it 60 seconds after the last push.)
 
 The OS user comes from `--user`, else the favorite's saved user, else the instance's
 **`ssh-user` tag**, else `ec2-user`. A role that pins `ec2:osuser` to one account is the usual

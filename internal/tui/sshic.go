@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -68,12 +69,16 @@ func (m *Model) startSSHIC(user string) tea.Cmd {
 		return nil
 	}
 	keyPath := filepath.Join(dir, "id_ephemeral")
-	credEnv, stop, err := m.CredentialEndpoint()
+	// The TUI's long-lived endpoint, not CredentialEndpoint: that one closes the server when
+	// done, and every later child would be handed the address of a dead listener. Same pattern
+	// as the AWS CLI shell; msgSSHICDone ends the refresh.
+	credEnv, err := m.credentialEnv()
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		m.err = fmt.Errorf("credential endpoint: %w", err)
 		return nil
 	}
+	m.beginCredRefresh()
 
 	cmd := exec.Command(sshBin, sshICArgs(self, inst.ID, user, keyPath)...)
 	cmd.Env = awsexec.Env(os.Environ(), m.awsSess, credEnv...)
@@ -81,10 +86,13 @@ func (m *Model) startSSHIC(user string) tea.Cmd {
 	// whatever the proxy printed, so a failure has to be repeated on warren's own screen.
 	tail := &tailBuffer{max: 4096}
 	cmd.Stderr = multiWriter{os.Stderr, tail}
+	// With Stderr a Go writer, Wait waits for every holder of that pipe to close it. ssh's own
+	// connection sharing is turned off in sshICArgs for this reason; WaitDelay is the backstop
+	// for anything else that inherits the pipe and lingers.
+	cmd.WaitDelay = 2 * time.Second
 
 	name := inst.Name
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
-		stop()
 		_ = os.RemoveAll(dir)
 		return msgSSHICDone{name: name, user: user, err: sshFailure(err, tail.proxyLine())}
 	})
@@ -98,7 +106,8 @@ func sshFailure(err error, lastLine string) error {
 		return nil
 	}
 	var ee *exec.ExitError
-	if errors.As(err, &ee) && ee.ExitCode() != 255 {
+	// -1 is a signal, not an exit: ssh was killed, which is no evidence it ever connected.
+	if errors.As(err, &ee) && ee.ExitCode() != 255 && ee.ExitCode() >= 0 {
 		return nil
 	}
 	if lastLine != "" {
@@ -131,6 +140,11 @@ func sshICArgs(warrenBin, instanceID, user, keyPath string) []string {
 		// is read at login, by which time it does (checked against OpenSSH 10.0).
 		"-o", `IdentityFile="` + keyPath + `"`, // quoted: %TEMP% can contain spaces
 		"-o", "IdentitiesOnly=yes",
+		// No connection sharing, whatever ~/.ssh/config says for Host *: a backgrounded master
+		// would keep this ssh's stderr pipe open for ControlPersist and hang warren's screen,
+		// and each TUI connection has its own key anyway.
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
 		"-o", "ProxyCommand=" + proxy,
 		user + "@" + instanceID,
 	}
