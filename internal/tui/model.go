@@ -23,6 +23,7 @@ import (
 	"github.com/treyperrone/warren/internal/browser"
 	"github.com/treyperrone/warren/internal/buildinfo"
 	"github.com/treyperrone/warren/internal/credserver"
+	"github.com/treyperrone/warren/internal/sshkey"
 	"github.com/treyperrone/warren/internal/termwin"
 	"github.com/treyperrone/warren/internal/tunnel"
 )
@@ -1553,10 +1554,8 @@ func (m *Model) selectConnType(val string) tea.Cmd {
 		m.buildSSHUserList()
 		m.screen = screenSSHUser
 	case connSSHIC:
-		// The instance's ssh-user tag answers the question this screen would ask.
-		if m.selInstance.Tags[sshUserTag] != "" {
-			return m.startSSHIC("") // reads the tag itself, and names it if it is invalid
-		}
+		// Always asked, with the ssh-user tag (when set) first: a role that pins ec2:osuser to
+		// another user must still be able to choose it.
 		m.sshIC = true
 		m.buildSSHUserList()
 		m.screen = screenSSHUser
@@ -2291,13 +2290,19 @@ func (m *Model) buildConnTypeList() {
 }
 
 func (m *Model) buildSSHUserList() {
-	items := []list.Item{
+	var items []list.Item
+	if m.sshIC && m.selInstance != nil {
+		if u := m.selInstance.Tags[sshUserTag]; u != "" && sshkey.ValidUser(u) {
+			items = append(items, item{title: u, desc: "from this instance's " + sshUserTag + " tag", value: u})
+		}
+	}
+	items = append(items, []list.Item{
 		item{title: "ec2-user", desc: "Amazon Linux, RHEL, CentOS, SUSE", value: "ec2-user"},
 		item{title: "ubuntu", desc: "Ubuntu", value: "ubuntu"},
 		item{title: "admin", desc: "Debian", value: "admin"},
 		item{title: "kali", desc: "Kali Linux", value: "kali"},
 		item{title: "root", desc: "root access", value: "root"},
-	}
+	}...)
 	m.list.Title = "Select SSH username  •  Esc=back"
 	m.setListItems(items)
 }

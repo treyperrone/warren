@@ -478,31 +478,55 @@ func parseSSHConfigArgs(args []string) (sshConfigArgs, error) {
 // The connection sharing lines make a burst of connections (VS Code opens several, scp after
 // ssh) reuse one authenticated session instead of each running its own proxy and key push.
 // Windows' OpenSSH has no ControlMaster, so they are left out there.
-func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) string {
+func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (string, error) {
+	esc := func(p string) (string, error) { return sshkey.SSHConfigPath(sshPath(p)) }
+	bin, err := sshkey.SSHConfigPath(warrenPath)
+	if err != nil {
+		return "", err
+	}
+	identity := defaultIdentityPath(fav.Nickname)
+	if key != "" {
+		identity = strings.TrimSuffix(absPath(key), ".pub")
+	}
+	idLine, err := esc(identity)
+	if err != nil {
+		return "", err
+	}
+	known, err := esc(knownHostsPath(fav.Nickname))
+	if err != nil {
+		return "", err
+	}
+	controlDir, err := esc(filepath.Join(homedir.Dir(), ".ssh", "warren"))
+	if err != nil {
+		return "", err
+	}
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n# Added by warren ssh-config: SSH over SSM with EC2 Instance Connect.\n")
 	fmt.Fprintf(&b, "Host %s\n", fav.Nickname)
 	fmt.Fprintf(&b, "  User %s\n", user)
-	proxy := fmt.Sprintf(`"%s" ssh-proxy %s --user %%r`, warrenPath, fav.Nickname)
-	if key == "" {
-		fmt.Fprintf(&b, "  IdentityFile \"%s\"\n", sshPath(defaultIdentityPath(fav.Nickname)))
-	} else {
-		fmt.Fprintf(&b, "  IdentityFile \"%s\"\n", sshPath(strings.TrimSuffix(absPath(key), ".pub")))
-		proxy += fmt.Sprintf(` --key "%s"`, absPath(key))
+	proxy := fmt.Sprintf(`"%s" ssh-proxy %s --user %%r`, bin, fav.Nickname)
+	if key != "" {
+		k, err := sshkey.SSHConfigPath(absPath(key))
+		if err != nil {
+			return "", err
+		}
+		proxy += fmt.Sprintf(` --key "%s"`, k)
 	}
+	fmt.Fprintf(&b, "  IdentityFile \"%s\"\n", idLine)
 	fmt.Fprintf(&b, "  IdentitiesOnly yes\n")
 	// The favorite follows a Name tag across repaves, and each rebuild has a new host key.
 	// ssh-proxy empties this file when the name resolves to a new instance id, and accept-new
 	// trusts the new key on first use; a changed key on the same instance is still refused.
-	fmt.Fprintf(&b, "  UserKnownHostsFile \"%s\"\n", sshPath(knownHostsPath(fav.Nickname)))
+	fmt.Fprintf(&b, "  UserKnownHostsFile \"%s\"\n", known)
 	fmt.Fprintf(&b, "  StrictHostKeyChecking accept-new\n")
 	fmt.Fprintf(&b, "  ProxyCommand %s\n", proxy)
 	if goos != "windows" {
 		fmt.Fprintf(&b, "  ControlMaster auto\n")
-		fmt.Fprintf(&b, "  ControlPath \"%s\"\n", sshPath(filepath.Join(homedir.Dir(), ".ssh", "warren", "cm-%C")))
+		fmt.Fprintf(&b, "  ControlPath \"%s/cm-%%C\"\n", controlDir)
 		fmt.Fprintf(&b, "  ControlPersist 10m\n")
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // sshPath writes a path as ~/… when it is under the home directory, which keeps the block
@@ -633,7 +657,11 @@ func runSSHConfig(ctx context.Context, args []string) int {
 		fmt.Fprintf(os.Stderr, "warren ssh-config: %v\n", err)
 		return 2
 	}
-	block := sshConfigBlock(fav, user, a.key, warrenPathForSSH(), runtime.GOOS)
+	block, err := sshConfigBlock(fav, user, a.key, warrenPathForSSH(), runtime.GOOS)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warren ssh-config: %v\n", err)
+		return 1
+	}
 
 	if !a.write {
 		fmt.Print(block)

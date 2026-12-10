@@ -49,13 +49,17 @@ func TestPickSSHUserOrder(t *testing.T) {
 
 func TestSSHConfigBlock(t *testing.T) {
 	fav := browser.Favorite{Nickname: "lab-box", InstanceName: "lab"}
-	block := sshConfigBlock(fav, "ubuntu", "", "/usr/local/bin/warren", "linux")
+	block, err := sshConfigBlock(fav, "ubuntu", "", "/usr/local/bin/warren", "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{
 		"Host lab-box\n",
 		"  User ubuntu\n",
 		"  IdentitiesOnly yes\n",
 		`  ProxyCommand "/usr/local/bin/warren" ssh-proxy lab-box --user %r` + "\n",
 		"  ControlMaster auto\n",
+		"/cm-%C\"\n",
 		"/.ssh/warren/lab-box\"\n",
 		"  StrictHostKeyChecking accept-new\n",
 		"/.ssh/warren/lab-box.known_hosts\"\n",
@@ -64,11 +68,11 @@ func TestSSHConfigBlock(t *testing.T) {
 			t.Errorf("block lacks %q:\n%s", want, block)
 		}
 	}
-	if strings.Contains(sshConfigBlock(fav, "u", "", "w", "windows"), "ControlMaster") {
+	if win, _ := sshConfigBlock(fav, "u", "", "w", "windows"); strings.Contains(win, "ControlMaster") {
 		t.Error("Windows OpenSSH has no ControlMaster; the block must leave it out")
 	}
 	pubPath := filepath.Join(t.TempDir(), "id_ed25519.pub")
-	withKey := sshConfigBlock(fav, "u", pubPath, "w", "linux")
+	withKey, _ := sshConfigBlock(fav, "u", pubPath, "w", "linux")
 	if !strings.Contains(withKey, `IdentityFile "`+strings.TrimSuffix(pubPath, ".pub")+`"`) || !strings.Contains(withKey, `--key "`+pubPath+`"`) {
 		t.Errorf("long-lived key block:\n%s", withKey)
 	}

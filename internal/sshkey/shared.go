@@ -49,8 +49,10 @@ func PublicFromPrivate(path string) (string, error) {
 const ownedSuffix = ".warren"
 
 // releaseGrace is how long the last connection waits before deleting the key, in case another
-// connection's ssh has just started and read it but its proxy has not registered yet.
-var releaseGrace = 3 * time.Second
+// connection's ssh has just started and read it but its proxy has not registered yet. That gap
+// is a process start, milliseconds; a second covers it with room while keeping the wait short
+// for anything that reads ssh's stderr to the end (the proxy holds it open until it exits).
+var releaseGrace = 1 * time.Second
 
 // The lock is only ever held for local file work (never across a network call), so a holder is
 // done in milliseconds; lockWait is generous only to ride out a slow disk.
@@ -75,6 +77,7 @@ type Conn struct {
 	path, users, me string
 	once            sync.Once
 	grace           time.Duration
+	pushed          bool // a key was chosen for this connection; only then can ssh be using it
 }
 
 // Private marks the key path as this connection's alone (the TUI's per-connection temporary
@@ -137,6 +140,8 @@ func (c *Conn) Push(push func(pub string) error) error {
 				return err
 			}
 			if err := WritePrivate(c.path, pair.PrivatePEM); err != nil {
+				// No key, so no claim: a file someone puts here later is theirs.
+				_ = os.Remove(c.path + ownedSuffix)
 				return err
 			}
 			if pub, err = PublicFromPrivate(c.path); err != nil {
@@ -148,6 +153,7 @@ func (c *Conn) Push(push func(pub string) error) error {
 	if err != nil {
 		return err
 	}
+	c.pushed = true
 	return push(pub)
 }
 
@@ -170,7 +176,12 @@ func (c *Conn) Release() {
 			last = sweepDead(c.users) == 0
 			return nil
 		})
-		if !last {
+		// Nothing to wait for if this connection never got as far as a key (sign-in failed, the
+		// instance was not found): its own ssh never had anything to read.
+		if !last || !c.pushed {
+			if last {
+				_ = withLock(c.path+".lock", func() error { return leave(c.path, c.users, c.me) })
+			}
 			return
 		}
 		// Last one out. Wait briefly, outside the lock, then delete only if nobody joined.
@@ -252,4 +263,15 @@ func withLock(path string, fn func() error) error {
 	}
 	defer unlock(f)
 	return fn()
+}
+
+// SSHConfigPath prepares a path for an ssh option or ProxyCommand. ssh expands % tokens in both,
+// so % is doubled; and on Unix it runs a ProxyCommand through a shell, where warren wraps paths
+// in double quotes, so a path holding a double quote, $ or backtick is refused rather than
+// expanded into something else.
+func SSHConfigPath(p string) (string, error) {
+	if strings.ContainsAny(p, "\"$`\n") {
+		return "", fmt.Errorf("can't use %q in an ssh command line: it contains \", $, ` or a newline", p)
+	}
+	return strings.ReplaceAll(p, "%", "%%"), nil
 }

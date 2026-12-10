@@ -47,7 +47,7 @@ func ExplainSendSSHPublicKey(err error, osUser string) error {
 	case strings.Contains(msg, "AccessDenied") || strings.Contains(msg, "not authorized to perform"):
 		return fmt.Errorf("this role can't push SSH keys with EC2 Instance Connect as %q "+
 			"(ec2-instance-connect:SendSSHPublicKey was denied). The role may allow only certain OS users "+
-			"(ec2:osuser): try --user with the one it allows: %w", osUser, err)
+			"(ec2:osuser): choose the one it allows (--user, or warren's user list): %w", osUser, err)
 	case strings.Contains(msg, "EC2InstanceNotFound"):
 		return fmt.Errorf("EC2 Instance Connect can't find the instance in this region: %w", err)
 	case strings.Contains(msg, "EC2InstanceUnavailable") || strings.Contains(msg, "EC2InstanceStateInvalid"):

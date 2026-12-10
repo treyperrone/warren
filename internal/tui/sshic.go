@@ -80,7 +80,13 @@ func (m *Model) startSSHIC(user string) tea.Cmd {
 	}
 	m.beginCredRefresh()
 
-	cmd := exec.Command(sshBin, sshICArgs(self, inst.ID, user, keyPath)...)
+	args, err := sshICArgs(self, inst.ID, user, keyPath)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		m.err = err
+		return nil
+	}
+	cmd := exec.Command(sshBin, args...)
 	cmd.Env = awsexec.Env(os.Environ(), m.awsSess, credEnv...)
 	// Keep the tail of stderr: the alt screen comes back as soon as ssh exits and covers
 	// whatever the proxy printed, so a failure has to be repeated on warren's own screen.
@@ -137,13 +143,21 @@ func (t *tailBuffer) proxyLine() string {
 
 // sshICArgs is the ssh command line: the ephemeral key only (IdentitiesOnly, so agent keys are
 // not offered first and cut short by MaxAuthTries), and warren ssh-proxy as the transport.
-func sshICArgs(warrenBin, instanceID, user, keyPath string) []string {
-	proxy := fmt.Sprintf(`"%s" ssh-proxy %s --user %s --identity-out "%s"`, warrenBin, instanceID, user, keyPath)
+func sshICArgs(warrenBin, instanceID, user, keyPath string) ([]string, error) {
+	bin, err := sshkey.SSHConfigPath(warrenBin)
+	if err != nil {
+		return nil, err
+	}
+	key, err := sshkey.SSHConfigPath(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	proxy := fmt.Sprintf(`"%s" ssh-proxy %s --user %s --identity-out "%s"`, bin, instanceID, user, key)
 	return []string{
 		// IdentityFile, not -i: ssh drops an -i file that does not exist yet ("Identity file …
 		// not accessible") and the key only appears once the proxy is running. An IdentityFile
 		// is read at login, by which time it does (checked against OpenSSH 10.0).
-		"-o", `IdentityFile="` + keyPath + `"`, // quoted: %TEMP% can contain spaces
+		"-o", `IdentityFile="` + key + `"`, // quoted: %TEMP% can contain spaces
 		"-o", "IdentitiesOnly=yes",
 		// No connection sharing, whatever ~/.ssh/config says for Host *: a backgrounded master
 		// would keep this ssh's stderr pipe open for ControlPersist and hang warren's screen,
@@ -152,7 +166,7 @@ func sshICArgs(warrenBin, instanceID, user, keyPath string) []string {
 		"-o", "ControlPath=none",
 		"-o", "ProxyCommand=" + proxy,
 		user + "@" + instanceID,
-	}
+	}, nil
 }
 
 type multiWriter []interface{ Write([]byte) (int, error) }

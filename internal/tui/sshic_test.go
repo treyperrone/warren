@@ -8,7 +8,10 @@ import (
 )
 
 func TestSSHICArgsUseOnlyTheEphemeralKeyAndTheProxy(t *testing.T) {
-	args := sshICArgs("/opt/warren", "i-0abc", "ubuntu", "/tmp/w/id")
+	args, err := sshICArgs("/opt/warren", "i-0abc", "ubuntu", "/tmp/w/id")
+	if err != nil {
+		t.Fatal(err)
+	}
 	line := strings.Join(args, " ")
 	for _, want := range []string{
 		`-o IdentityFile="/tmp/w/id"`,
@@ -100,7 +103,8 @@ func TestConnTypeListKeepsRDPOnRowTwo(t *testing.T) {
 }
 
 func TestSSHICArgsTurnOffConnectionSharing(t *testing.T) {
-	line := strings.Join(sshICArgs("w", "i-1", "u", "k"), " ")
+	args, _ := sshICArgs("w", "i-1", "u", "k")
+	line := strings.Join(args, " ")
 	for _, want := range []string{"ControlMaster=no", "ControlPath=none"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("%q lacks %q: a user's Host * ControlPersist would hang warren's screen", line, want)
@@ -121,5 +125,35 @@ func TestSSHFailureCountsAKilledSSH(t *testing.T) {
 func TestSSHFailureIgnoresWaitDelay(t *testing.T) {
 	if sshFailure(exec.ErrWaitDelay, "Connection to i-0abc closed.") != nil {
 		t.Error("ssh exited 0 and only a leftover process held stderr: that is a finished session")
+	}
+}
+
+func TestSSHICArgsEscapePercentAndRefuseShellSyntax(t *testing.T) {
+	args, err := sshICArgs("/opt/w%x/warren", "i-1", "u", "/tmp/a%d/id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Join(args, " ")
+	if !strings.Contains(line, "/opt/w%%x/warren") || !strings.Contains(line, "/tmp/a%%d/id") {
+		t.Errorf("%% not doubled for ssh token expansion: %s", line)
+	}
+	for _, bad := range []string{"/tmp/$HOME/id", "/tmp/`id`/k", `/tmp/a"b/k`} {
+		if _, err := sshICArgs("/w", "i-1", "u", bad); err == nil {
+			t.Errorf("%q accepted into a shell-run ProxyCommand", bad)
+		}
+	}
+}
+
+func TestUserListOffersTheTaggedUserFirstButKeepsTheRest(t *testing.T) {
+	m := platformListModel(t)
+	m.instances[1].Tags["ssh-user"] = "kali"
+	m.selectInstance("i-0lin")
+	m.selectConnType(connSSHIC)
+	items := m.list.Items()
+	if it := items[0].(item); it.value != "kali" {
+		t.Errorf("first row %q, want the tagged user", it.value)
+	}
+	if len(items) < 3 {
+		t.Error("the other users must stay selectable (a role may pin ec2:osuser to one of them)")
 	}
 }
