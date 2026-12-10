@@ -128,14 +128,16 @@ func Join(path string) (*Conn, error) {
 		return nil, err
 	}
 	c.stopBeat = make(chan struct{})
+	every := heartbeat // read here, not in the goroutine
 	go func() {
-		t := time.NewTicker(heartbeat)
+		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
 			select {
 			case <-t.C:
-				now := time.Now()
-				_ = os.Chtimes(c.me, now, now)
+				// Rewritten, not just touched: after a long sleep another connection may have
+				// swept this registration as stale, and a touch on a missing file does nothing.
+				_ = os.WriteFile(c.me, nil, 0o600)
 			case <-c.stopBeat:
 				return
 			}
@@ -207,12 +209,10 @@ func (c *Conn) Release() {
 			last = sweepDead(c.users) == 0
 			return nil
 		})
-		// Nothing to wait for if this connection never got as far as a key (sign-in failed, the
-		// instance was not found): its own ssh never had anything to read.
+		// A connection that never got as far as a key (sign-in failed, instance not found) only
+		// deregisters. Deleting is left to connections that pushed, which wait out the grace:
+		// another one may be mid-grace right now for an ssh that has just read the key.
 		if !last || !c.pushed.Load() {
-			if last {
-				_ = withLock(c.path+".lock", func() error { return leave(c.path, c.users, c.me) })
-			}
 			return
 		}
 		// Last one out. Wait briefly, outside the lock, then delete only if nobody joined.

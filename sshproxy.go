@@ -149,6 +149,10 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		p := plugin
 		mu.Unlock()
 		if p != nil {
+			// Kill, not a polite signal: in stdio mode the plugin never sends TerminateSession
+			// on EOF or on any signal (session-manager-plugin portsession/
+			// standardstreamforwarding.go handles neither), so SIGTERM would end it identically.
+			// SSM closes the session when the stream drops, exactly as under the aws CLI.
 			_ = p.Kill()
 		}
 		keyConn.Release()
@@ -377,7 +381,7 @@ func pickSSHUser(flag, favUser string, tags map[string]string) (user, source str
 
 // knownHostsPath is a favorite's own known_hosts file, kept apart from ~/.ssh/known_hosts so
 // warren can reset it when the favorite's instance is replaced.
-func knownHostsPath(name string) string { return defaultIdentityPath(name) + ".known_hosts" }
+func knownHostsPath(name string) string { return filepath.Join(favoriteDir(name), "known_hosts") }
 
 // resetKnownHostsOnRepave empties a favorite's known_hosts when its Name tag now resolves to a
 // different instance id than last time. Favorites follow names across repaves, and a rebuilt box
@@ -394,7 +398,7 @@ func resetKnownHostsOnRepave(name, instanceID string) error {
 }
 
 func resetKnownHosts(name, instanceID string) error {
-	idFile := defaultIdentityPath(name) + ".instance"
+	idFile := filepath.Join(favoriteDir(name), "instance")
 	prev, err := os.ReadFile(idFile)
 	if err == nil && strings.TrimSpace(string(prev)) == instanceID {
 		return nil
@@ -418,12 +422,17 @@ func validNickname(n string) bool {
 	return nicknamePattern.MatchString(n) && !strings.Contains(n, "..")
 }
 
-// defaultIdentityPath is where a favorite's ephemeral key is written, and so the IdentityFile its
-// ~/.ssh/config block names: one file per favorite, on disk while any connection to it is open
-// (which, with the block's ControlPersist, includes the shared master's linger).
-func defaultIdentityPath(name string) string {
+// favoriteDir holds everything warren keeps for one favorite's ssh: the key and its lock,
+// registrations and ownership marker, known_hosts, and the last instance id. A directory per
+// favorite, so no favorite's name can collide with another's helper files.
+func favoriteDir(name string) string {
 	return filepath.Join(homedir.Dir(), ".ssh", "warren", name)
 }
+
+// defaultIdentityPath is where a favorite's ephemeral key is written, and so the IdentityFile its
+// ~/.ssh/config block names: on disk while any connection to it is open (which, with the
+// block's ControlPersist, includes the shared master's linger).
+func defaultIdentityPath(name string) string { return filepath.Join(favoriteDir(name), "id") }
 
 // absPath expands ~ and makes p absolute. Paths written into ~/.ssh/config or passed through a
 // ProxyCommand are resolved from whatever directory ssh later runs in, not this one.

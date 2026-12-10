@@ -203,3 +203,16 @@ func TestStartersSetTheirOwnConnType(t *testing.T) {
 		t.Errorf("after startRDP connType = %q", m.connType)
 	}
 }
+
+func TestExit255IsOnlyAFailureWithAnSSHError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	e255 := exec.Command("sh", "-c", "exit 255").Run()
+	if sshFailure(e255, "some remote output") != nil {
+		t.Error("a remote command exiting 255 is a finished session")
+	}
+	if sshFailure(e255, "ubuntu@i-0abc: Permission denied (publickey).") == nil {
+		t.Error("ssh's own error with 255 is a failed connection")
+	}
+}

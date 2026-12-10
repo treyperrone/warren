@@ -60,9 +60,9 @@ func TestSSHConfigBlock(t *testing.T) {
 		`  ProxyCommand "/usr/local/bin/warren" ssh-proxy lab-box --user %r` + "\n",
 		"  ControlMaster auto\n",
 		"/cm-%C\"\n",
-		"/.ssh/warren/lab-box\"\n",
+		"/.ssh/warren/lab-box/id\"\n",
 		"  StrictHostKeyChecking accept-new\n",
-		"/.ssh/warren/lab-box.known_hosts\"\n",
+		"/.ssh/warren/lab-box/known_hosts\"\n",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)

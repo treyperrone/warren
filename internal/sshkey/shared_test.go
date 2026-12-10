@@ -275,6 +275,7 @@ func TestAJoinDuringTheGraceKeepsTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_ = b.Push(func(string) error { return nil })
 	<-released
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal("the key was deleted under a connection that joined during the grace")
@@ -331,5 +332,30 @@ func TestRegistrationNotRefreshedIsDeadEvenIfThePidIsAlive(t *testing.T) {
 	c.Release()
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Error("a stale registration on a reused pid kept the key on disk")
+	}
+}
+
+func TestAConnectionThatNeverPushedDoesNotDeleteTheKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "box")
+	a, _ := Join(path)
+	_ = a.Push(func(string) error { return nil })
+	_ = os.Remove(a.me) // A has deregistered and is waiting out its grace
+	b, _ := Join(path)  // B fails before pushing (e.g. needs a sign-in)
+	b.Release()
+	if _, err := os.Stat(path); err != nil {
+		t.Error("a connection that never pushed deleted the key mid-grace")
+	}
+}
+
+func TestHeartbeatRecreatesASweptRegistration(t *testing.T) {
+	old := heartbeat
+	heartbeat = 20 * time.Millisecond
+	defer func() { heartbeat = old }()
+	c, _ := Join(filepath.Join(t.TempDir(), "box"))
+	defer c.Release()
+	_ = os.Remove(c.me) // swept as stale after a long sleep
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(c.me); err != nil {
+		t.Error("heartbeat did not restore a live connection's registration")
 	}
 }

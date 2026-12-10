@@ -125,9 +125,17 @@ func sshFailure(err error, lastLine string) error {
 		return nil
 	}
 	var ee *exec.ExitError
-	// -1 is a signal, not an exit: ssh was killed, which is no evidence it ever connected.
-	if errors.As(err, &ee) && ee.ExitCode() != 255 && ee.ExitCode() >= 0 {
-		return nil
+	if errors.As(err, &ee) {
+		code := ee.ExitCode()
+		// -1 is a signal, not an exit: ssh was killed, which is no evidence it ever connected.
+		if code >= 0 && code != 255 {
+			return nil
+		}
+		// 255 is ssh's own error code, but also a remote command's status passed through; only
+		// an error line from ssh or the proxy makes it a failed connection.
+		if code == 255 && !looksLikeSSHError(lastLine) {
+			return nil
+		}
 	}
 	if lastLine != "" {
 		return errors.New(lastLine)
@@ -214,4 +222,19 @@ func sshICNeedsReauth(err error) bool {
 	msg := err.Error()
 	return awsint.NeedsReauth(err) || strings.Contains(msg, "no AWS credentials") ||
 		strings.Contains(msg, "ExpiredToken") || strings.Contains(msg, "needs a sign-in first")
+}
+
+// looksLikeSSHError reports whether a line is ssh's or warren ssh-proxy's own error, rather than
+// output from the remote side.
+func looksLikeSSHError(line string) bool {
+	for _, marker := range []string{
+		"warren ssh-proxy:", "ssh:", "Permission denied", "Connection closed", "Connection refused",
+		"Connection timed out", "kex_exchange_identification", "Host key verification failed",
+		"Could not resolve", "Too many authentication failures", "banner exchange",
+	} {
+		if strings.Contains(line, marker) {
+			return true
+		}
+	}
+	return false
 }
