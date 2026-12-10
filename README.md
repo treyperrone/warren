@@ -340,7 +340,10 @@ connect without a port forward:
    connection starts from a fresh key. From the TUI, each connection gets its own key in a
    private temporary directory. Nothing long-lived is needed in `~/.ssh`. (If a proxy is killed
    outright, its key stays until the next connection to that favorite closes. That key can't log
-   in on its own: Instance Connect stops accepting it 60 seconds after the last push.)
+   in on its own: Instance Connect stops accepting it 60 seconds after the last push.) One rare
+   race remains: a new connection that starts in the same few milliseconds that the previous
+   last connection deletes the key can fail once with `Permission denied (publickey)`; run it
+   again.
 
 The OS user comes from `--user`, else the favorite's saved user, else the instance's
 **`ssh-user` tag**, else `ec2-user`. A role that pins `ec2:osuser` to one account is the usual

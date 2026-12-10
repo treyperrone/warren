@@ -151,6 +151,11 @@ func (c *Conn) Push(push func(pub string) error) error {
 	return push(pub)
 }
 
+// Known limit: ssh reads an existing key at startup, and its proxy registers a few milliseconds
+// later. If the last other connection finishes its grace and deletes the key inside those
+// milliseconds, this connection makes a new key and its login fails once; a retry connects.
+// Closing that fully would mean keeping private keys on disk between sessions.
+//
 // Release deregisters the connection; the last one out deletes the key. Safe to call more than
 // once and from several goroutines (a signal handler and a deferred call): a second caller waits
 // until the first has finished, so neither returns, and lets the process exit, mid-cleanup.
@@ -217,6 +222,10 @@ func sweepDead(users string) int {
 	}
 	return live
 }
+
+// WithLock runs fn holding the same lock a key file at keyPath uses, for other per-favorite
+// state that has to change atomically with respect to concurrent connections.
+func WithLock(keyPath string, fn func() error) error { return withLock(keyPath+".lock", fn) }
 
 // withLock runs fn holding an exclusive OS lock on path (flock / LockFileEx). The lock file is
 // never deleted: removing it while another process waits on the old inode is exactly the race a

@@ -135,8 +135,13 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	}
 	// The plugin, once started, is killed too: os.Exit in the handler would otherwise leave it
 	// holding ssh's pipes.
+	// stopping and plugin are each written by one side and read by the other, in opposite
+	// orders, so whichever of "signal arrives" and "plugin starts" happens second sees the other
+	// and kills the plugin: a SIGHUP during the AWS calls cannot leave a plugin running.
 	var plugin atomic.Pointer[os.Process]
+	var stopping atomic.Bool
 	stopSignals := onSignal(func() {
+		stopping.Store(true)
 		if p := plugin.Load(); p != nil {
 			_ = p.Kill()
 		}
@@ -230,11 +235,17 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		return 1
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if stopping.Load() {
+		return 1
+	}
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
 		return 1
 	}
 	plugin.Store(cmd.Process)
+	if stopping.Load() {
+		_ = cmd.Process.Kill()
+	}
 	if err := cmd.Wait(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -367,6 +378,15 @@ func knownHostsPath(name string) string { return defaultIdentityPath(name) + ".k
 // The trust anchor is AWS itself: the id comes from DescribeInstances under the role's
 // credentials, so a changed key on the SAME id is still refused.
 func resetKnownHostsOnRepave(name, instanceID string) error {
+	if err := os.MkdirAll(filepath.Dir(defaultIdentityPath(name)), 0o700); err != nil {
+		return err
+	}
+	// Under the favorite's lock: two connections reading the old id at once would otherwise
+	// both reset, and the slower one would delete the pin the faster one just recorded.
+	return sshkey.WithLock(defaultIdentityPath(name), func() error { return resetKnownHosts(name, instanceID) })
+}
+
+func resetKnownHosts(name, instanceID string) error {
 	idFile := defaultIdentityPath(name) + ".instance"
 	prev, err := os.ReadFile(idFile)
 	if err == nil && strings.TrimSpace(string(prev)) == instanceID {
