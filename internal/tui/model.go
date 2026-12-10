@@ -1795,6 +1795,9 @@ func writeTmuxConf(conf string) (string, error) {
 }
 
 func (m *Model) startSSH(user string) tea.Cmd {
+	// Set here, not by each caller: a re-auth resumes by m.connType, and a favorite path that
+	// skipped setting it resumed as whatever ran last (RDP, or Instance Connect).
+	m.connType = tunnel.KindSSH
 	m.loading = true
 	m.lastInstance = m.selInstance.Name
 	// Remembered so a re-auth triggered by an expired session mid-connect can reconnect the
@@ -1826,6 +1829,7 @@ func (m *Model) startSSH(user string) tea.Cmd {
 }
 
 func (m *Model) startRDP() tea.Cmd {
+	m.connType = tunnel.KindRDP // see startSSH
 	m.loading = true
 	m.lastInstance = m.selInstance.Name
 	port := tunnel.FreePort(13389)

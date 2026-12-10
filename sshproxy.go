@@ -102,8 +102,11 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		case strings.HasPrefix(a.target, "mi-"):
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %s is an SSM managed instance; EC2 Instance Connect needs an EC2 instance (i-…)\n", a.target)
 			return 2
-		case !isInstanceID(a.target) || a.instance != "":
+		case !isInstanceID(a.target):
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %q is not a favorite or an instance id (i-…)\n", a.target)
+			return 2
+		case a.instance != "":
+			fmt.Fprintf(os.Stderr, "warren ssh-proxy: a second argument (%s) only follows a favorite, not an instance id\n", a.instance)
 			return 2
 		}
 	}
@@ -115,7 +118,7 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	if a.key == "" {
 		out := a.identityOut
 		if out == "" {
-			if strings.ContainsAny(a.target, `/\`) || strings.Contains(a.target, "..") {
+			if !validNickname(a.target) {
 				fmt.Fprintf(os.Stderr, "warren ssh-proxy: %q can't name a key file\n", a.target)
 				return 2
 			}
@@ -408,8 +411,16 @@ func resetKnownHosts(name, instanceID string) error {
 }
 
 // defaultIdentityPath is where a favorite's ephemeral key is written, and so the IdentityFile its
-// ~/.ssh/config block names: one file per favorite, existing only for the first minute of each
-// connection.
+// ~/.ssh/config block names: one file per favorite, on disk while any connection to it is open
+// (which, with the block's ControlPersist, includes the shared master's linger).
+
+// nicknamePattern is the shape of a name that becomes a file name, an ssh Host and a word in a
+// shell-run ProxyCommand. TUI-made nicknames are slugs already; the config file is hand-editable.
+var nicknamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+func validNickname(n string) bool {
+	return nicknamePattern.MatchString(n) && !strings.Contains(n, "..")
+}
 func defaultIdentityPath(name string) string {
 	return filepath.Join(homedir.Dir(), ".ssh", "warren", name)
 }
@@ -644,6 +655,10 @@ func runSSHConfig(ctx context.Context, args []string) int {
 	}
 	if fav.InstanceName == "" {
 		fmt.Fprintf(os.Stderr, "warren ssh-config: favorite %s names no instance; favorite an SSH connection to one\n", fav.Nickname)
+		return 2
+	}
+	if !validNickname(fav.Nickname) {
+		fmt.Fprintf(os.Stderr, "warren ssh-config: nickname %q can't be an ssh Host and file name (letters, digits, _ . -)\n", fav.Nickname)
 		return 2
 	}
 	favUser := ""

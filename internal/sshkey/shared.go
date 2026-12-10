@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -78,7 +79,7 @@ type Conn struct {
 	path, users, me string
 	once            sync.Once
 	grace           time.Duration
-	pushed          bool // a key was chosen for this connection; only then can ssh be using it
+	pushed          atomic.Bool // a key was chosen for this connection; only then can ssh be using it
 	stopBeat        chan struct{}
 }
 
@@ -105,6 +106,12 @@ func Join(path string) (*Conn, error) {
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
 	c := &Conn{path: path, users: path + ".users", grace: releaseGrace}
+	if runtime.GOOS == "windows" {
+		// Windows OpenSSH ends the ProxyCommand without a signal it can handle, so a grace
+		// spent waiting is likely to be cut short with the key still on disk. Deleting as soon
+		// as the session ends is the better trade there.
+		c.grace = 0
+	}
 	c.me = filepath.Join(c.users, strconv.Itoa(os.Getpid())+"-"+hex.EncodeToString(suffix))
 	err := withLock(path+".lock", func() error {
 		if err := os.MkdirAll(c.users, 0o700); err != nil {
@@ -176,7 +183,7 @@ func (c *Conn) Push(push func(pub string) error) error {
 	if err != nil {
 		return err
 	}
-	c.pushed = true
+	c.pushed.Store(true)
 	return push(pub)
 }
 
@@ -202,7 +209,7 @@ func (c *Conn) Release() {
 		})
 		// Nothing to wait for if this connection never got as far as a key (sign-in failed, the
 		// instance was not found): its own ssh never had anything to read.
-		if !last || !c.pushed {
+		if !last || !c.pushed.Load() {
 			if last {
 				_ = withLock(c.path+".lock", func() error { return leave(c.path, c.users, c.me) })
 			}

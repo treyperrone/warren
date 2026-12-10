@@ -53,7 +53,8 @@ examples:
   warren ssm-shell i-0123456789abcdef0
   tmux new-window warren ssm-shell i-0123456789abcdef0
   warren ssh-config my-box --write && ssh my-box
-  ssh -o ProxyCommand='warren ssh-proxy my-box --user %r' -o IdentityFile=~/.ssh/warren/my-box ec2-user@my-box
+  ssh -o ProxyCommand='warren ssh-proxy my-box --user %r' -o IdentityFile=~/.ssh/warren/my-box \
+      -o IdentitiesOnly=yes ec2-user@my-box
 `
 
 // mode is what to do once the picker has produced credentials.

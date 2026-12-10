@@ -6,6 +6,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	awsint "github.com/treyperrone/warren/internal/aws"
+	"github.com/treyperrone/warren/internal/tunnel"
 )
 
 func TestSSHICArgsUseOnlyTheEphemeralKeyAndTheProxy(t *testing.T) {
@@ -181,5 +184,22 @@ func TestSSHICNeedsReauth(t *testing.T) {
 	}
 	if sshICNeedsReauth(errors.New("warren ssh-proxy: this role can't push SSH keys")) || sshICNeedsReauth(nil) {
 		t.Error("a denial is not fixed by signing in again")
+	}
+}
+
+// A re-auth resumes by m.connType; a starter that does not set it resumed as whatever ran last.
+func TestStartersSetTheirOwnConnType(t *testing.T) {
+	m := platformListModel(t)
+	m.selectInstance("i-0lin")
+	m.awsSess = &awsint.Session{Label: "x"}
+	m.connType = kindSSHIC
+	_ = m.startSSH("ubuntu")
+	if m.connType != tunnel.KindSSH {
+		t.Errorf("after startSSH connType = %q", m.connType)
+	}
+	m.connType = kindSSHIC
+	_ = m.startRDP()
+	if m.connType != tunnel.KindRDP {
+		t.Errorf("after startRDP connType = %q", m.connType)
 	}
 }

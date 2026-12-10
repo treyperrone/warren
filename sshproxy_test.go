@@ -201,3 +201,16 @@ func TestKeyNamedEphemeralIsAPath(t *testing.T) {
 		t.Fatalf("%+v %v: a --key value must always be a path", a, err)
 	}
 }
+
+func TestValidNickname(t *testing.T) {
+	for _, ok := range []string{"corp-lab-adminrole", "web.01", "a_b"} {
+		if !validNickname(ok) {
+			t.Errorf("%q rejected", ok)
+		}
+	}
+	for _, bad := range []string{"a..b", "x;id", "$(id)", "a/b", ".hidden", "", "a b"} {
+		if validNickname(bad) {
+			t.Errorf("%q accepted as an ssh Host, file name and ProxyCommand word", bad)
+		}
+	}
+}
