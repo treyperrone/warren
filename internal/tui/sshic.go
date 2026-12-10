@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/treyperrone/warren/internal/awsexec"
+	"github.com/treyperrone/warren/internal/sshkey"
 )
 
 // connSSHIC is the connection-type value (and favorite ConnType) for SSH over SSM with EC2
@@ -36,11 +37,18 @@ type msgSSHICDone struct {
 // exits. Credentials reach the proxy through the same loopback endpoint `warren shell` uses.
 func (m *Model) startSSHIC(user string) tea.Cmd {
 	inst := m.selInstance
+	source := "the user list"
 	if user == "" {
-		user = inst.Tags[sshUserTag]
+		user, source = inst.Tags[sshUserTag], "the instance's "+sshUserTag+" tag"
 	}
 	if user == "" {
-		user = "ec2-user"
+		user, source = "ec2-user", "the default"
+	}
+	// The user goes into a ProxyCommand that ssh runs through a shell, and a tag is set by
+	// whoever can tag the instance.
+	if err := sshkey.CheckUser(user, source); err != nil {
+		m.err = err
+		return nil
 	}
 	m.lastInstance = inst.Name
 
@@ -78,13 +86,25 @@ func (m *Model) startSSHIC(user string) tea.Cmd {
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
 		stop()
 		_ = os.RemoveAll(dir)
-		if err != nil {
-			if line := tail.lastLine(); line != "" {
-				err = fmt.Errorf("%s", line)
-			}
-		}
-		return msgSSHICDone{name: name, user: user, err: err}
+		return msgSSHICDone{name: name, user: user, err: sshFailure(err, tail.lastLine())}
 	})
+}
+
+// sshFailure decides whether ssh's exit was a connection failure. ssh exits with the remote
+// command's status, so a shell whose last command failed exits non-zero after a perfectly good
+// session; only 255 (ssh's own error) or a failure to run ssh at all means it did not connect.
+func sshFailure(err error, lastLine string) error {
+	if err == nil {
+		return nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() != 255 {
+		return nil
+	}
+	if lastLine != "" {
+		return errors.New(lastLine)
+	}
+	return err
 }
 
 // sshICArgs is the ssh command line: the ephemeral key only (IdentitiesOnly, so agent keys are
@@ -95,7 +115,7 @@ func sshICArgs(warrenBin, instanceID, user, keyPath string) []string {
 		// IdentityFile, not -i: ssh drops an -i file that does not exist yet ("Identity file …
 		// not accessible") and the key only appears once the proxy is running. An IdentityFile
 		// is read at login, by which time it does (checked against OpenSSH 10.0).
-		"-o", "IdentityFile=" + keyPath,
+		"-o", `IdentityFile="` + keyPath + `"`, // quoted: %TEMP% can contain spaces
 		"-o", "IdentitiesOnly=yes",
 		"-o", "ProxyCommand=" + proxy,
 		user + "@" + instanceID,

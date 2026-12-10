@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -31,11 +32,11 @@ func TestPickSSHUserOrder(t *testing.T) {
 		{"", "", "admin"},
 	}
 	for _, c := range cases {
-		if got := pickSSHUser(c.flag, c.fav, tags); got != c.want {
+		if got, _ := pickSSHUser(c.flag, c.fav, tags); got != c.want {
 			t.Errorf("pick(%q,%q) = %q, want %q", c.flag, c.fav, got, c.want)
 		}
 	}
-	if got := pickSSHUser("", "", nil); got != defaultSSHUser {
+	if got, src := pickSSHUser("", "", nil); got != defaultSSHUser || src != "the default" {
 		t.Errorf("no hints: %q", got)
 	}
 }
@@ -49,7 +50,9 @@ func TestSSHConfigBlock(t *testing.T) {
 		"  IdentitiesOnly yes\n",
 		`  ProxyCommand "/usr/local/bin/warren" ssh-proxy lab-box --user %r` + "\n",
 		"  ControlMaster auto\n",
-		"/.ssh/warren/lab-box\n",
+		"/.ssh/warren/lab-box\"\n",
+		"  StrictHostKeyChecking accept-new\n",
+		"/.ssh/warren/lab-box.known_hosts\"\n",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
@@ -59,7 +62,7 @@ func TestSSHConfigBlock(t *testing.T) {
 		t.Error("Windows OpenSSH has no ControlMaster; the block must leave it out")
 	}
 	withKey := sshConfigBlock(fav, "u", "/k/id_ed25519.pub", "w", "linux")
-	if !strings.Contains(withKey, "IdentityFile /k/id_ed25519\n") || !strings.Contains(withKey, `--key "/k/id_ed25519.pub"`) {
+	if !strings.Contains(withKey, `IdentityFile "/k/id_ed25519"`) || !strings.Contains(withKey, `--key "/k/id_ed25519.pub"`) {
 		t.Errorf("long-lived key block:\n%s", withKey)
 	}
 }
@@ -69,7 +72,48 @@ func TestHasHostBlock(t *testing.T) {
 	if !hasHostBlock(cfg, "lab-box") {
 		t.Error("missed a Host line listing several names")
 	}
+	for _, c := range []string{"Host=lab-box\n", "Host = LAB-BOX\n", "\tHost\tlab-box\n"} {
+		if !hasHostBlock(c, "lab-box") {
+			t.Errorf("missed %q", c)
+		}
+	}
 	if hasHostBlock(cfg, "lab") {
 		t.Error("matched a prefix")
+	}
+}
+
+func TestShadowingWildcards(t *testing.T) {
+	cfg := "Host *\n  User trey\nHost *.corp\n  ForwardAgent yes\nHost !x *\n  ServerAliveInterval 5\nHost web\n  User a\n"
+	got := shadowingWildcards(cfg)
+	if len(got) != 1 || got[0] != "*" {
+		t.Errorf("got %q, want only the Host * that sets User", got)
+	}
+}
+
+func TestIsInstanceIDRejectsManagedInstances(t *testing.T) {
+	if !isInstanceID("i-0abc") || isInstanceID("mi-0abc") || isInstanceID("web-01") {
+		t.Error("i- only: Instance Connect cannot push keys to SSM managed instances")
+	}
+}
+
+func TestResetKnownHostsOnRepave(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	kh := knownHostsPath("box")
+	if err := resetKnownHostsOnRepave("box", "i-1"); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(kh, []byte("host key\n"), 0o600)
+	if err := resetKnownHostsOnRepave("box", "i-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kh); err != nil {
+		t.Error("same instance: known_hosts must be kept, so a changed key on it is still refused")
+	}
+	if err := resetKnownHostsOnRepave("box", "i-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kh); !os.IsNotExist(err) {
+		t.Error("new instance id (repave): known_hosts should be emptied")
 	}
 }

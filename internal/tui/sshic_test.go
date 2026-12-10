@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -9,7 +11,7 @@ func TestSSHICArgsUseOnlyTheEphemeralKeyAndTheProxy(t *testing.T) {
 	args := sshICArgs("/opt/warren", "i-0abc", "ubuntu", "/tmp/w/id")
 	line := strings.Join(args, " ")
 	for _, want := range []string{
-		"-o IdentityFile=/tmp/w/id",
+		`-o IdentityFile="/tmp/w/id"`,
 		"IdentitiesOnly=yes",
 		`ProxyCommand="/opt/warren" ssh-proxy i-0abc --user ubuntu --identity-out "/tmp/w/id"`,
 	} {
@@ -37,5 +39,22 @@ func TestTailBufferKeepsTheLastLine(t *testing.T) {
 	_, _ = small.Write([]byte("0123456789abcdef"))
 	if got := small.lastLine(); got != "89abcdef" {
 		t.Errorf("trimmed tail = %q", got)
+	}
+}
+
+func TestSSHFailureOnlyCountsSSHsOwnErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	ok := exec.Command("sh", "-c", "exit 1").Run()
+	if sshFailure(ok, "Connection to i-0abc closed.") != nil {
+		t.Error("a remote shell exiting 1 is a finished session, not a failed connection")
+	}
+	bad := exec.Command("sh", "-c", "exit 255").Run()
+	if err := sshFailure(bad, "warren ssh-proxy: denied"); err == nil || err.Error() != "warren ssh-proxy: denied" {
+		t.Errorf("exit 255: got %v", err)
+	}
+	if sshFailure(nil, "x") != nil {
+		t.Error("nil in, error out")
 	}
 }

@@ -210,7 +210,7 @@ func parseArgs() invocation {
 		os.Exit(runSSHProxy(context.Background(), os.Args[2:]))
 
 	case "ssh-config":
-		os.Exit(runSSHConfig(os.Args[2:]))
+		os.Exit(runSSHConfig(context.Background(), os.Args[2:]))
 
 	case "login":
 		// Handled here rather than through the TUI plumbing below: login needs no picker,

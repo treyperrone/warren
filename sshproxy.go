@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
 
@@ -31,10 +30,6 @@ const defaultSSHUser = "ec2-user"
 
 // keyEphemeral is --key's default: a fresh key for this connection only.
 const keyEphemeral = "ephemeral"
-
-// instanceConnectKeyLife is how long EC2 Instance Connect honours a pushed key. The ephemeral
-// private key is deleted once it has passed: after that it cannot authenticate anything.
-const instanceConnectKeyLife = 60 * time.Second
 
 type sshProxyArgs struct {
 	target      string // a favorite nickname, or an instance id
@@ -133,6 +128,10 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		}
 		ref = a.target
 	} else {
+		if strings.HasPrefix(a.target, "mi-") {
+			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %s is an SSM managed instance; EC2 Instance Connect needs an EC2 instance (i-…)\n", a.target)
+			return 2
+		}
 		fmt.Fprintf(os.Stderr, "warren ssh-proxy: %q is not a favorite or an instance id (i-…)\n", a.target)
 		return 2
 	}
@@ -142,43 +141,43 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
 		return 1
 	}
-	user := pickSSHUser(a.user, favUser, tags)
+	user, source := pickSSHUser(a.user, favUser, tags)
+	if err := sshkey.CheckUser(user, source); err != nil {
+		fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
+		return 2
+	}
+	push := func(pub string) error { return awsint.SendSSHPublicKey(ctx, sess, id, user, pub) }
 
-	var pub string
 	if a.key == keyEphemeral {
 		out := a.identityOut
 		if out == "" {
 			out = defaultIdentityPath(a.target)
+			// The favorite's own known_hosts follows the instance it resolves to, so a repave
+			// (new id, new host key) is a fresh trust-on-first-use, not a hard failure.
+			if err := resetKnownHostsOnRepave(a.target, id); err != nil {
+				fmt.Fprintf(os.Stderr, "warren ssh-proxy: note: %v\n", err)
+			}
 		}
-		pair, err := sshkey.Ephemeral("warren-ephemeral")
+		// Written before the bridge starts; ssh reads its IdentityFile at login, which happens
+		// only once this process is bridging the session, so it never looks too early.
+		release, err := sshkey.Shared(out, push)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "warren ssh-proxy: generating a key: %v\n", err)
+			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
 			return 1
 		}
-		// Written before the push, read by ssh at login, which happens only once this process
-		// is bridging the session, so ssh can never look before it exists.
-		if err := sshkey.WritePrivate(out, pair.PrivatePEM); err != nil {
-			fmt.Fprintf(os.Stderr, "warren ssh-proxy: writing the ephemeral key: %v\n", err)
-			return 1
-		}
-		remove := func() { _ = os.Remove(out) }
-		defer remove()
-		// Gone once the pushed key has expired, even if the session runs for hours.
-		time.AfterFunc(instanceConnectKeyLife+5*time.Second, remove)
-		stopSignals := removeOnSignal(remove)
+		defer release()
+		stopSignals := releaseOnSignal(release)
 		defer stopSignals()
-		pub = pair.AuthorizedKey
 	} else {
-		pub, err = sshkey.ReadPublic(expandHome(a.key))
+		pub, err := sshkey.ReadPublic(expandHome(a.key))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: --key: %v\n", err)
 			return 1
 		}
-	}
-
-	if err := awsint.SendSSHPublicKey(ctx, sess, id, user, pub); err != nil {
-		fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
-		return 1
+		if err := push(pub); err != nil {
+			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
+			return 1
+		}
 	}
 
 	cmd, err := tunnel.SSHSessionCmd(ctx, id, 22, sess)
@@ -198,16 +197,16 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	return 0
 }
 
-// removeOnSignal deletes the ephemeral key when ssh ends the proxy with a signal, which skips
-// deferred calls. The plugin child sees its stdin close and exits on its own.
-func removeOnSignal(remove func()) (stop func()) {
+// releaseOnSignal runs release when ssh ends the proxy with a signal, which skips deferred
+// calls. The plugin child sees its stdin close and exits on its own.
+func releaseOnSignal(release func()) (stop func()) {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	done := make(chan struct{})
 	go func() {
 		select {
 		case <-ch:
-			remove()
+			release()
 			os.Exit(1)
 		case <-done:
 		}
@@ -218,8 +217,10 @@ func removeOnSignal(remove func()) (stop func()) {
 	}
 }
 
+// isInstanceID accepts EC2 ids only. SSM hybrid ids (mi-) are excluded on purpose: EC2 Instance
+// Connect cannot push a key to a managed instance, so one could never connect this way.
 func isInstanceID(s string) bool {
-	return strings.HasPrefix(s, "i-") || strings.HasPrefix(s, "mi-")
+	return strings.HasPrefix(s, "i-")
 }
 
 // ambientSession resolves credentials and region the way any SDK would: environment, a
@@ -278,13 +279,42 @@ func resolveInstance(ctx context.Context, sess *awsint.Session, ref string) (str
 
 // pickSSHUser: --user, then the favorite's saved user, then the instance's ssh-user tag, then
 // ec2-user. The explicit choice wins because a role pinning ec2:osuser is the reason to type it.
-func pickSSHUser(flag, favUser string, tags map[string]string) string {
-	for _, u := range []string{flag, favUser, tags[sshUserTag]} {
-		if u != "" {
-			return u
+func pickSSHUser(flag, favUser string, tags map[string]string) (user, source string) {
+	switch {
+	case flag != "":
+		return flag, "--user"
+	case favUser != "":
+		return favUser, "the favorite"
+	case tags[sshUserTag] != "":
+		return tags[sshUserTag], "the instance's " + sshUserTag + " tag"
+	}
+	return defaultSSHUser, "the default"
+}
+
+// knownHostsPath is a favorite's own known_hosts file, kept apart from ~/.ssh/known_hosts so
+// warren can reset it when the favorite's instance is replaced.
+func knownHostsPath(name string) string { return defaultIdentityPath(name) + ".known_hosts" }
+
+// resetKnownHostsOnRepave empties a favorite's known_hosts when its Name tag now resolves to a
+// different instance id than last time. Favorites follow names across repaves, and a rebuilt box
+// has a new host key; without this every repave ends in "REMOTE HOST IDENTIFICATION HAS CHANGED".
+// The trust anchor is AWS itself: the id comes from DescribeInstances under the role's
+// credentials, so a changed key on the SAME id is still refused.
+func resetKnownHostsOnRepave(name, instanceID string) error {
+	idFile := defaultIdentityPath(name) + ".instance"
+	prev, err := os.ReadFile(idFile)
+	if err == nil && strings.TrimSpace(string(prev)) == instanceID {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(idFile), 0o700); err != nil {
+		return err
+	}
+	if err == nil { // a different instance than last time
+		if rerr := os.Remove(knownHostsPath(name)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return rerr
 		}
 	}
-	return defaultSSHUser
+	return os.WriteFile(idFile, []byte(instanceID+"\n"), 0o600)
 }
 
 // defaultIdentityPath is where a favorite's ephemeral key is written, and so the IdentityFile its
@@ -359,16 +389,21 @@ func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) st
 	fmt.Fprintf(&b, "  User %s\n", user)
 	proxy := fmt.Sprintf(`"%s" ssh-proxy %s --user %%r`, warrenPath, fav.Nickname)
 	if key == "" {
-		fmt.Fprintf(&b, "  IdentityFile %s\n", sshPath(defaultIdentityPath(fav.Nickname)))
+		fmt.Fprintf(&b, "  IdentityFile \"%s\"\n", sshPath(defaultIdentityPath(fav.Nickname)))
 	} else {
-		fmt.Fprintf(&b, "  IdentityFile %s\n", sshPath(strings.TrimSuffix(expandHome(key), ".pub")))
+		fmt.Fprintf(&b, "  IdentityFile \"%s\"\n", sshPath(strings.TrimSuffix(expandHome(key), ".pub")))
 		proxy += fmt.Sprintf(` --key "%s"`, expandHome(key))
 	}
 	fmt.Fprintf(&b, "  IdentitiesOnly yes\n")
+	// The favorite follows a Name tag across repaves, and each rebuild has a new host key.
+	// ssh-proxy empties this file when the name resolves to a new instance id, and accept-new
+	// trusts the new key on first use; a changed key on the same instance is still refused.
+	fmt.Fprintf(&b, "  UserKnownHostsFile \"%s\"\n", sshPath(knownHostsPath(fav.Nickname)))
+	fmt.Fprintf(&b, "  StrictHostKeyChecking accept-new\n")
 	fmt.Fprintf(&b, "  ProxyCommand %s\n", proxy)
 	if goos != "windows" {
 		fmt.Fprintf(&b, "  ControlMaster auto\n")
-		fmt.Fprintf(&b, "  ControlPath %s\n", sshPath(filepath.Join(homedir.Dir(), ".ssh", "warren", "cm-%C")))
+		fmt.Fprintf(&b, "  ControlPath \"%s\"\n", sshPath(filepath.Join(homedir.Dir(), ".ssh", "warren", "cm-%C")))
 		fmt.Fprintf(&b, "  ControlPersist 10m\n")
 	}
 	return b.String()
@@ -404,12 +439,12 @@ func warrenPathForSSH() string {
 // adds a second, shadowed entry.
 func hasHostBlock(config, host string) bool {
 	for _, line := range strings.Split(config, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 || !strings.EqualFold(fields[0], "Host") {
+		kw, args := sshConfigLine(line)
+		if kw != "host" {
 			continue
 		}
-		for _, h := range fields[1:] {
-			if h == host {
+		for _, h := range args {
+			if strings.EqualFold(h, host) {
 				return true
 			}
 		}
@@ -417,10 +452,61 @@ func hasHostBlock(config, host string) bool {
 	return false
 }
 
+// sshConfigLine splits an ssh_config line into its lower-cased keyword and arguments, accepting
+// both "Key value" and "Key=value".
+func sshConfigLine(line string) (string, []string) {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return "", nil
+	}
+	i := strings.IndexAny(line, " \t=")
+	if i < 0 {
+		return strings.ToLower(line), nil
+	}
+	rest := strings.TrimLeft(line[i:], " \t")
+	rest = strings.TrimPrefix(rest, "=")
+	return strings.ToLower(line[:i]), strings.Fields(rest)
+}
+
+// shadowingKeys are the options an earlier wildcard Host block would set first, and so win:
+// ssh takes the first value it finds for each option.
+var shadowingKeys = map[string]bool{
+	"user": true, "identityfile": true, "identitiesonly": true, "proxycommand": true, "proxyjump": true,
+	"controlpath": true, "controlmaster": true, "userknownhostsfile": true, "stricthostkeychecking": true,
+}
+
+// shadowingWildcards lists the earlier wildcard Host patterns that set an option the appended
+// block relies on, so --write can warn instead of silently losing to them.
+func shadowingWildcards(config string) []string {
+	var found []string
+	var inWildcard string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(config, "\n") {
+		kw, args := sshConfigLine(line)
+		switch {
+		case kw == "host":
+			inWildcard = ""
+			for _, a := range args {
+				if strings.ContainsAny(a, "*?") && !strings.HasPrefix(a, "!") {
+					inWildcard = strings.Join(args, " ")
+				}
+			}
+		case kw == "match":
+			inWildcard = "Match " + strings.Join(args, " ")
+		case inWildcard != "" && shadowingKeys[kw]:
+			if !seen[inWildcard] {
+				seen[inWildcard] = true
+				found = append(found, inWildcard)
+			}
+		}
+	}
+	return found
+}
+
 // runSSHConfig is `warren ssh-config <favorite> [--write]`: print the block, or append it to
 // ~/.ssh/config. Append-only, the same rule as ~/.aws/config: warren never edits or reorders
 // what is already there.
-func runSSHConfig(args []string) int {
+func runSSHConfig(ctx context.Context, args []string) int {
 	a, err := parseSSHConfigArgs(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warren ssh-config: %v\n", err)
@@ -435,7 +521,21 @@ func runSSHConfig(args []string) int {
 		fmt.Fprintf(os.Stderr, "warren ssh-config: favorite %s names no instance; favorite an SSH connection to one\n", fav.Nickname)
 		return 2
 	}
-	user := pickSSHUser(a.user, fav.SSHUser, nil)
+	user, source := pickSSHUser(a.user, fav.SSHUser, nil)
+	if source == "the default" {
+		// The tag is the box's own answer; worth one lookup now, since the block's User is
+		// what ssh will pass as %r on every connection afterwards.
+		if u, err := userFromTag(ctx, fav); err == nil && u != "" {
+			user, source = u, "the instance's "+sshUserTag+" tag"
+		} else if err != nil {
+			fmt.Fprintf(os.Stderr, "note: couldn't read %s's %s tag (%v); using %s — pass --user to choose\n",
+				fav.InstanceName, sshUserTag, err, user)
+		}
+	}
+	if err := sshkey.CheckUser(user, source); err != nil {
+		fmt.Fprintf(os.Stderr, "warren ssh-config: %v\n", err)
+		return 2
+	}
 	block := sshConfigBlock(fav, user, a.key, warrenPathForSSH(), runtime.GOOS)
 
 	if !a.write {
@@ -454,6 +554,10 @@ func runSSHConfig(args []string) int {
 	if hasHostBlock(string(existing), fav.Nickname) {
 		fmt.Fprintf(os.Stderr, "warren ssh-config: %s already has a Host %s entry; left it alone\n", path, fav.Nickname)
 		return 1
+	}
+	for _, w := range shadowingWildcards(string(existing)) {
+		fmt.Fprintf(os.Stderr, "warning: the earlier \"%s\" block in %s sets options this entry needs, and ssh uses the first value "+
+			"it finds; if `ssh %s` misbehaves, move the new block above it\n", w, path, fav.Nickname)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "warren"), 0o700); err != nil {
 		fmt.Fprintf(os.Stderr, "warren ssh-config: %v\n", err)
@@ -478,4 +582,17 @@ func runSSHConfig(args []string) int {
 	}
 	fmt.Fprintf(os.Stderr, "added Host %s to %s — connect with: ssh %s\n", fav.Nickname, path, fav.Nickname)
 	return 0
+}
+
+// userFromTag looks up the favorite's instance and returns its ssh-user tag ("" when untagged).
+func userFromTag(ctx context.Context, fav browser.Favorite) (string, error) {
+	sess, _, err := favoriteSession(ctx, fav)
+	if err != nil {
+		return "", err
+	}
+	_, tags, err := resolveInstance(ctx, sess, fav.InstanceName)
+	if err != nil {
+		return "", err
+	}
+	return tags[sshUserTag], nil
 }
