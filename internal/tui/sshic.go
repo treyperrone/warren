@@ -12,16 +12,22 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	awsint "github.com/treyperrone/warren/internal/aws"
 	"github.com/treyperrone/warren/internal/awsexec"
+	"github.com/treyperrone/warren/internal/browser"
 	"github.com/treyperrone/warren/internal/sshkey"
+	"github.com/treyperrone/warren/internal/tunnel"
 )
 
 // connSSHIC is the connection-type value (and favorite ConnType) for SSH over SSM with EC2
-// Instance Connect.
-const connSSHIC = "sshic"
+// Instance Connect; sshUserTag names the OS user. Both shared with ssh-proxy.
+const (
+	connSSHIC  = browser.ConnSSHIC
+	sshUserTag = browser.SSHUserTag
+)
 
-// sshUserTag is the instance tag that names the OS user; matches the ssh-proxy command's.
-const sshUserTag = "ssh-user"
+// kindSSHIC marks an Instance Connect connection in m.connType, so a re-auth can resume it.
+const kindSSHIC tunnel.Kind = "SSHIC"
 
 // msgSSHICDone reports that the foreground ssh exited.
 type msgSSHICDone struct {
@@ -69,6 +75,14 @@ func (m *Model) startSSHIC(user string) tea.Cmd {
 		return nil
 	}
 	keyPath := filepath.Join(dir, "id_ephemeral")
+	args, err := sshICArgs(self, inst.ID, user, keyPath)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		m.err = err
+		return nil
+	}
+	// Remembered so a re-auth for an expired session can resume this connection as this user.
+	m.connType, m.resumeSSHUser = kindSSHIC, user
 	// The TUI's long-lived endpoint, not CredentialEndpoint: that one closes the server when
 	// done, and every later child would be handed the address of a dead listener. Same pattern
 	// as the AWS CLI shell; msgSSHICDone ends the refresh.
@@ -80,12 +94,6 @@ func (m *Model) startSSHIC(user string) tea.Cmd {
 	}
 	m.beginCredRefresh()
 
-	args, err := sshICArgs(self, inst.ID, user, keyPath)
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		m.err = err
-		return nil
-	}
 	cmd := exec.Command(sshBin, args...)
 	cmd.Env = awsexec.Env(os.Environ(), m.awsSess, credEnv...)
 	// Keep the tail of stderr: the alt screen comes back as soon as ssh exits and covers
@@ -200,4 +208,15 @@ func (t *tailBuffer) lastLine() string {
 	defer t.mu.Unlock()
 	lines := strings.Split(strings.TrimSpace(string(t.b)), "\n")
 	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// sshICNeedsReauth reports a proxy failure that a fresh sign-in would fix. The proxy runs in its
+// own process, so its error arrives as text; these are the phrases its credential paths produce.
+func sshICNeedsReauth(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return awsint.NeedsReauth(err) || strings.Contains(msg, "no AWS credentials") ||
+		strings.Contains(msg, "ExpiredToken") || strings.Contains(msg, "needs a sign-in first")
 }

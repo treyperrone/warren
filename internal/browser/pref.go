@@ -427,6 +427,15 @@ type Favorite struct {
 	SSHUser      string `json:"ssh_user,omitempty"`
 }
 
+// ConnSSHIC is the ConnType of SSH over SSM with EC2 Instance Connect.
+const ConnSSHIC = "sshic"
+
+// SSHUserTag is the instance tag that names the OS user for SSH, read by the TUI and ssh-proxy.
+const SSHUserTag = "ssh-user"
+
+// UsesSSHUser reports whether SSHUser means an SSH login for this favorite's connection type.
+func (f Favorite) UsesSSHUser() bool { return f.ConnType == "ssh" || f.ConnType == ConnSSHIC }
+
 // Connects reports whether this favorite carries a connection, or stops at credentials.
 func (f Favorite) Connects() bool { return f.ConnType != "" }
 

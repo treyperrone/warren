@@ -755,6 +755,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, m.startRDP()
 				case tunnel.KindSSH:
 					return m, m.startSSH(m.resumeSSHUser)
+				case kindSSHIC:
+					return m, m.startSSHIC(m.resumeSSHUser)
 				}
 			}
 		case resumeS3Buckets:
@@ -859,6 +861,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgSSHICDone:
 		m.endCredRefresh()
+		if sshICNeedsReauth(msg.err) && m.canReauth() {
+			return m, m.startReauth(resumeConnect)
+		}
 		if msg.err != nil {
 			m.err = fmt.Errorf("ssh to %s: %w", msg.name, msg.err)
 		} else {
@@ -2296,13 +2301,19 @@ func (m *Model) buildSSHUserList() {
 			items = append(items, item{title: u, desc: "from this instance's " + sshUserTag + " tag", value: u})
 		}
 	}
-	items = append(items, []list.Item{
+	for _, it := range []list.Item{
 		item{title: "ec2-user", desc: "Amazon Linux, RHEL, CentOS, SUSE", value: "ec2-user"},
 		item{title: "ubuntu", desc: "Ubuntu", value: "ubuntu"},
 		item{title: "admin", desc: "Debian", value: "admin"},
 		item{title: "kali", desc: "Kali Linux", value: "kali"},
 		item{title: "root", desc: "root access", value: "root"},
-	}...)
+	} {
+		// Not twice: the tagged row already offers that user.
+		if len(items) > 0 && it.(item).value == items[0].(item).value {
+			continue
+		}
+		items = append(items, it)
+	}
 	m.list.Title = "Select SSH username  •  Esc=back"
 	m.setListItems(items)
 }

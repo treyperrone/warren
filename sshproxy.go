@@ -25,7 +25,7 @@ import (
 
 // sshUserTag is the instance tag that names the OS user to log in as, so a box whose AMI uses
 // "admin" or "kali" connects without anyone having to remember which.
-const sshUserTag = "ssh-user"
+const sshUserTag = browser.SSHUserTag
 
 // defaultSSHUser is the last resort: the Amazon Linux user, the commonest AMI.
 const defaultSSHUser = "ec2-user"
@@ -173,7 +173,7 @@ func runSSHProxy(ctx context.Context, args []string) int {
 				fav.Nickname, fav.Nickname)
 			return 2
 		}
-		if fav.ConnType == "ssh" || fav.ConnType == "sshic" {
+		if fav.UsesSSHUser() {
 			favUser = fav.SSHUser
 		}
 	} else {
@@ -642,7 +642,11 @@ func runSSHConfig(ctx context.Context, args []string) int {
 		fmt.Fprintf(os.Stderr, "warren ssh-config: favorite %s names no instance; favorite an SSH connection to one\n", fav.Nickname)
 		return 2
 	}
-	user, source := pickSSHUser(a.user, fav.SSHUser, nil)
+	favUser := ""
+	if fav.UsesSSHUser() { // an RDP favorite's user is a Windows login, not an OS user for ssh
+		favUser = fav.SSHUser
+	}
+	user, source := pickSSHUser(a.user, favUser, nil)
 	if source == "the default" {
 		// The tag is the box's own answer; worth one lookup now, since the block's User is
 		// what ssh will pass as %r on every connection afterwards.

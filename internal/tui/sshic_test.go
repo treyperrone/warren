@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -155,5 +156,35 @@ func TestUserListOffersTheTaggedUserFirstButKeepsTheRest(t *testing.T) {
 	}
 	if len(items) < 3 {
 		t.Error("the other users must stay selectable (a role may pin ec2:osuser to one of them)")
+	}
+}
+
+func TestTaggedUserIsNotListedTwice(t *testing.T) {
+	m := platformListModel(t)
+	m.instances[1].Tags["ssh-user"] = "ubuntu"
+	m.selectInstance("i-0lin")
+	m.selectConnType(connSSHIC)
+	n := 0
+	for _, li := range m.list.Items() {
+		if li.(item).value == "ubuntu" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("ubuntu listed %d times", n)
+	}
+}
+
+func TestSSHICNeedsReauth(t *testing.T) {
+	for _, msg := range []string{
+		"warren ssh-proxy: no AWS credentials (use a favorite, or run inside `warren shell`): x",
+		"warren ssh-proxy: StartSession: ExpiredTokenException: expired",
+	} {
+		if !sshICNeedsReauth(errors.New(msg)) {
+			t.Errorf("%q should lead to a re-auth", msg)
+		}
+	}
+	if sshICNeedsReauth(errors.New("warren ssh-proxy: this role can't push SSH keys")) || sshICNeedsReauth(nil) {
+		t.Error("a denial is not fixed by signing in again")
 	}
 }
