@@ -410,10 +410,6 @@ func resetKnownHosts(name, instanceID string) error {
 	return os.WriteFile(idFile, []byte(instanceID+"\n"), 0o600)
 }
 
-// defaultIdentityPath is where a favorite's ephemeral key is written, and so the IdentityFile its
-// ~/.ssh/config block names: one file per favorite, on disk while any connection to it is open
-// (which, with the block's ControlPersist, includes the shared master's linger).
-
 // nicknamePattern is the shape of a name that becomes a file name, an ssh Host and a word in a
 // shell-run ProxyCommand. TUI-made nicknames are slugs already; the config file is hand-editable.
 var nicknamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
@@ -421,6 +417,10 @@ var nicknamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 func validNickname(n string) bool {
 	return nicknamePattern.MatchString(n) && !strings.Contains(n, "..")
 }
+
+// defaultIdentityPath is where a favorite's ephemeral key is written, and so the IdentityFile its
+// ~/.ssh/config block names: one file per favorite, on disk while any connection to it is open
+// (which, with the block's ControlPersist, includes the shared master's linger).
 func defaultIdentityPath(name string) string {
 	return filepath.Join(homedir.Dir(), ".ssh", "warren", name)
 }
