@@ -12,10 +12,11 @@ on:
 
 # A second push supersedes the first: cancel the older run rather than paying for a result nobody
 # will read. Tags are excluded — a release run must never be cancelled by an unrelated push — and
-# so is main: every main run finishes, so its alert job can use always() and still catch a job
-# that never got a runner, without a superseded run looking like one.
+# so is main: every main commit gets its own group (cancel-in-progress: false alone would still
+# let a newer run cancel one waiting in the queue), so every main commit is tested and its alert
+# job can use always() without a superseded run looking like a failure.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/main' }}
 
 permissions:
