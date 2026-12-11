@@ -130,17 +130,22 @@ jobs:
 
   # Opens or updates a `ci-failure` issue when CI fails on main, so a broken main reaches the owner
   # as a notification. See ci-failure-issue.yml.
-  # - Pushes to main only: branches and pull requests fail routinely while work is in progress.
-  # - Not when release.yml calls this workflow (github.workflow is then "release"): release has its
-  #   own alert job, and one failure should open one issue.
-  # - Failure only, not cancelled: the concurrency group above cancels a main run whenever a newer
-  #   push lands, and alerting on every superseded run would be noise. A run that never got a runner
-  #   goes unreported here; the next push runs CI again.
+  # - main only: branches and pull requests fail routinely while work is in progress. A push, or a
+  #   dispatch (go-update merges with GITHUB_TOKEN, whose push triggers nothing, so it dispatches
+  #   this workflow on main afterwards).
+  # - Never when release.yml calls this workflow: that run's ref is a tag, or its event a dispatch
+  #   of release, never a push to main. Release has its own alert job.
+  # - Failure only, and !cancelled() rather than always(): the concurrency group above cancels a
+  #   main run whenever a newer push lands, and the newer run reports the same break. A run that
+  #   never got a runner goes unreported here; the next push runs CI again.
   alert:
     needs: [test, lint, security]
     if: >-
-      always() && github.workflow == 'ci' && github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' && contains(needs.*.result, 'failure')
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      contains(needs.*.result, 'failure')
     permissions:
       issues: write
     uses: ./.github/workflows/ci-failure-issue.yml
+    with:
+      outcome: failed

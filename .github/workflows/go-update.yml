@@ -111,7 +111,10 @@ jobs:
           set -euo pipefail
           gh pr merge "$PR" --squash --delete-branch
           gh workflow run auto-release.yml --ref main
-          echo "merged #$PR and dispatched auto-release"
+          # A merge made with GITHUB_TOKEN triggers no push workflows, so full CI (all three OSes,
+          # -race, lint, gosec) would never run on this commit. Dispatch it; it alerts if it fails.
+          gh workflow run ci.yml --ref main
+          echo "merged #$PR and dispatched auto-release and ci"
 
   # Opens or updates a `ci-failure` issue so a failed run notifies the owner. See ci-failure-issue.yml.
   # Cancelled counts too: failure() is false when a needed job was cancelled, which is how a GitHub
