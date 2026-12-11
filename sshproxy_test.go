@@ -51,26 +51,30 @@ func TestPickSSHUserOrder(t *testing.T) {
 
 func TestSSHConfigBlock(t *testing.T) {
 	fav := browser.Favorite{Nickname: "lab-box", InstanceName: "lab"}
-	block, err := sshConfigBlock(fav, "ubuntu", "", "/usr/local/bin/warren", "linux")
+	// The runner's own OS: the block's paths are under its real home directory, which on
+	// Windows has backslashes that only a Windows block may contain.
+	block, err := sshConfigBlock(fav, "ubuntu", "", "/usr/local/bin/warren", runtime.GOOS)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
+	wants := []string{
 		"Host lab-box\n",
 		"  User ubuntu\n",
 		"  IdentitiesOnly yes\n",
 		`  ProxyCommand "/usr/local/bin/warren" ssh-proxy lab-box --user ubuntu` + "\n",
-		"  ControlMaster auto\n",
-		"/cm-%C\"\n",
 		"/.ssh/warren/lab-box/id\"\n",
 		"  StrictHostKeyChecking accept-new\n",
 		"/.ssh/warren/lab-box/known_hosts\"\n",
-	} {
+	}
+	if runtime.GOOS != "windows" {
+		wants = append(wants, "  ControlMaster auto\n", "/cm-%C\"\n")
+	}
+	for _, want := range wants {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
 		}
 	}
-	if win, _ := sshConfigBlock(fav, "u", "", "w", "windows"); strings.Contains(win, "ControlMaster") {
+	if win, err := sshConfigBlock(fav, "u", "", "w", "windows"); err != nil || strings.Contains(win, "ControlMaster") {
 		t.Error("Windows OpenSSH has no ControlMaster; the block must leave it out")
 	}
 	pubPath := filepath.Join(t.TempDir(), "id_ed25519.pub")
@@ -232,14 +236,14 @@ func TestValidNickname(t *testing.T) {
 // A backgrounded master would keep the ProxyCommand, and the first ssh's stderr, alive after
 // that ssh exits: `out=$(ssh box cmd 2>&1)` would hang for the persist time.
 func TestSSHConfigBlockHasNoControlPersist(t *testing.T) {
-	block, err := sshConfigBlock(browser.Favorite{Nickname: "b", InstanceName: "b"}, "u", "", "/w", "linux")
+	block, err := sshConfigBlock(browser.Favorite{Nickname: "b", InstanceName: "b"}, "u", "", "/w", runtime.GOOS)
 	if err != nil || strings.Contains(block, "ControlPersist") {
 		t.Errorf("block sets ControlPersist (%v):\n%s", err, block)
 	}
 }
 
 func TestSSHConfigBlockKeepsKeysOutOfTheAgent(t *testing.T) {
-	block, _ := sshConfigBlock(browser.Favorite{Nickname: "b", InstanceName: "b"}, "u", "", "/w", "linux")
+	block, _ := sshConfigBlock(browser.Favorite{Nickname: "b", InstanceName: "b"}, "u", "", "/w", runtime.GOOS)
 	if !strings.Contains(block, "AddKeysToAgent no") {
 		t.Error("each one-time key would be added to the agent and pile up there")
 	}
