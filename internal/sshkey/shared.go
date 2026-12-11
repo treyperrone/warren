@@ -173,8 +173,14 @@ func (c *Conn) Push(push func(pub string) error) error {
 		}
 		pub, err = PublicFromPrivate(c.path)
 		if err != nil {
-			// Absent (the normal case: no other connection open) or unreadable. A file warren
-			// cannot parse is no use to anyone; replace it.
+			_, serr := os.Stat(c.path)
+			exists := !errors.Is(serr, os.ErrNotExist)
+			// An existing key is replaced only when nobody else can be using it: another live
+			// connection's ssh may have read its public half, and a transient read error here
+			// (a Windows sharing violation, a scanner) must not swap the key under it.
+			if exists && sweepDead(c.users) > 1 {
+				return fmt.Errorf("reading %s, which another connection is using: %w", c.path, err)
+			}
 			pair, err := Ephemeral("warren-ephemeral")
 			if err != nil {
 				return err
@@ -183,8 +189,11 @@ func (c *Conn) Push(push func(pub string) error) error {
 				return err
 			}
 			if err := WritePrivate(c.path, pair.PrivatePEM); err != nil {
-				// No key, so no claim: a file someone puts here later is theirs.
-				_ = os.Remove(c.path + ownedSuffix)
+				// No key, so no claim: a file someone puts here later is theirs. But an old key
+				// that couldn't be replaced is still warren's and keeps its marker.
+				if _, serr := os.Stat(c.path); errors.Is(serr, os.ErrNotExist) {
+					_ = os.Remove(c.path + ownedSuffix)
+				}
 				return err
 			}
 			if pub, err = PublicFromPrivate(c.path); err != nil {

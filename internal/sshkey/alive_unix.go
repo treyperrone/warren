@@ -2,16 +2,11 @@
 
 package sshkey
 
-import (
-	"os"
-	"syscall"
-)
+import "syscall"
 
-// processAlive is signal 0, the POSIX existence probe (same as internal/tunnel's aliveByPID).
+// processAlive is signal 0, the POSIX existence probe. syscall.Kill directly rather than
+// os.FindProcess, which on Linux opens a pidfd that would stay open until a GC.
 func processAlive(pid int) bool {
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	return proc.Signal(syscall.Signal(0)) == nil
+	err := syscall.Kill(pid, 0)
+	return err == nil || err == syscall.EPERM // EPERM: alive, someone else's
 }

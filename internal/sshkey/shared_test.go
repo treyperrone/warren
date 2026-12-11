@@ -429,3 +429,27 @@ func TestJoinRefusesSomeonesKeyWithoutLeavingFiles(t *testing.T) {
 		t.Errorf("left files beside the user's key: %v", entries)
 	}
 }
+
+func TestAnUnreadableKeyInUseIsNotReplaced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "box")
+	a, _ := Join(path)
+	_ = a.Push(func(string) error { return nil })
+	_ = os.WriteFile(path, []byte("unreadable for now"), 0o600) // a transient read failure
+	b, _ := Join(path)
+	if err := b.Push(func(string) error { return nil }); err == nil {
+		t.Error("replaced a key another live connection may be using")
+	}
+	b.Release()
+	a.Release()
+}
+
+func TestAnUnreadableKeyNobodyUsesIsReplaced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "box")
+	_ = os.WriteFile(path+ownedSuffix, nil, 0o600)
+	_ = os.WriteFile(path, []byte("garbage"), 0o600)
+	c, _ := Join(path)
+	defer c.Release()
+	if err := c.Push(func(string) error { return nil }); err != nil {
+		t.Errorf("a broken key with no other user should be replaced: %v", err)
+	}
+}

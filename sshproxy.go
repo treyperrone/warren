@@ -521,8 +521,9 @@ func parseSSHConfigArgs(args []string) (sshConfigArgs, error) {
 // sshConfigBlock is the ~/.ssh/config entry that makes `ssh <favorite>` (and scp, rsync, VS Code
 // Remote-SSH) connect through warren ssh-proxy.
 //
-// ProxyCommand passes %r, ssh's own user, so `ssh other@<favorite>` asks Instance Connect for
-// that user instead of the one written here. IdentitiesOnly keeps ssh from offering every agent
+// The ProxyCommand names the user written here, never %r: ssh runs the ProxyCommand through a
+// shell, and OpenSSH before 9.6 put a user from the command line (or a git URL) into %r
+// unchecked (CVE-2023-51385). A different user needs its own block (ssh-config --user). IdentitiesOnly keeps ssh from offering every agent
 // key before the right one, which a server's MaxAuthTries would cut short.
 //
 // The connection sharing lines make a burst of connections (VS Code opens several, scp after
@@ -532,6 +533,10 @@ func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (s
 	// Absolute, not ~/: ssh expands ~ from the passwd entry and warren from $HOME, and where the
 	// two differ the key would be written somewhere ssh never looks.
 	esc := func(p string) (string, error) { return sshkey.SSHConfigPathFor(p, goos) }
+	// The user goes into a shell-run ProxyCommand: checked here too, whatever the caller did.
+	if err := sshkey.CheckUser(user, "the ssh-config user"); err != nil {
+		return "", err
+	}
 	bin, err := sshkey.SSHConfigPathFor(warrenPath, goos)
 	if err != nil {
 		return "", err
@@ -557,7 +562,7 @@ func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (s
 	fmt.Fprintf(&b, "\n# Added by warren ssh-config: SSH over SSM with EC2 Instance Connect.\n")
 	fmt.Fprintf(&b, "Host %s\n", fav.Nickname)
 	fmt.Fprintf(&b, "  User %s\n", user)
-	proxy := fmt.Sprintf(`"%s" ssh-proxy %s --user %%r`, bin, fav.Nickname)
+	proxy := fmt.Sprintf(`"%s" ssh-proxy %s --user %s`, bin, fav.Nickname, user)
 	if key != "" {
 		k, err := sshkey.SSHConfigPathFor(absPath(key), goos)
 		if err != nil {
@@ -718,7 +723,7 @@ func runSSHConfig(ctx context.Context, args []string) int {
 	user, source := pickSSHUser(a.user, favUser, nil)
 	if source == "the default" {
 		// The tag is the box's own answer; worth one lookup now, since the block's User is
-		// what ssh will pass as %r on every connection afterwards.
+		// what every connection through it uses afterwards.
 		if u, err := userFromTag(ctx, fav); err == nil && u != "" {
 			user, source = u, "the instance's "+sshUserTag+" tag"
 		} else if err != nil {

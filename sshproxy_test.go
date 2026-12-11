@@ -59,7 +59,7 @@ func TestSSHConfigBlock(t *testing.T) {
 		"Host lab-box\n",
 		"  User ubuntu\n",
 		"  IdentitiesOnly yes\n",
-		`  ProxyCommand "/usr/local/bin/warren" ssh-proxy lab-box --user %r` + "\n",
+		`  ProxyCommand "/usr/local/bin/warren" ssh-proxy lab-box --user ubuntu` + "\n",
 		"  ControlMaster auto\n",
 		"/cm-%C\"\n",
 		"/.ssh/warren/lab-box/id\"\n",

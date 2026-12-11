@@ -361,7 +361,10 @@ ssh my-box
 scp file.txt my-box:/tmp/
 ```
 
-The block runs `warren ssh-proxy my-box --user %r`, so `ssh other@my-box` asks for `other`. It
+The block runs `warren ssh-proxy my-box --user <user>` with the user written into it, not ssh's
+`%r`: a ProxyCommand runs through a shell, and older OpenSSH passed a user from the command line
+or a git URL into `%r` unchecked. For another user, run `warren ssh-config my-box --user other`
+on a second nickname rather than `ssh other@my-box`. It
 sets `IdentitiesOnly` (so agent keys are not offered ahead of the one-time key and cut short by
 `MaxAuthTries`) and, outside Windows, connection sharing, so VS Code's burst of connections
 reuses one session. Each favorite keeps its own `known_hosts` under `~/.ssh/warren/`, emptied
