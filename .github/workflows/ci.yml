@@ -12,11 +12,12 @@ on:
 
 # A second push supersedes the first: cancel the older run rather than paying for a result nobody
 # will read. Tags are excluded — a release run must never be cancelled by an unrelated push — and
-# so is main: every main commit gets its own group (cancel-in-progress: false alone would still
-# let a newer run cancel one waiting in the queue), so every main commit is tested and its alert
-# job can use always() without a superseded run looking like a failure.
+# so is main: each main run gets its own group, by commit, caller and event (cancel-in-progress:
+# false alone would still let a newer run cancel one waiting in the queue). So every main commit
+# is tested, a dispatch or release rehearsal of the same commit never displaces another, and the
+# alert job can use always() without a superseded run looking like a failure.
 concurrency:
-  group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}-{1}-{2}', github.sha, github.workflow, github.event_name) || '' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -144,10 +145,14 @@ jobs:
   #   push (see concurrency above), so a cancel here is a real problem or a hand cancel.
   # - A Go bump that breaks CI can open two issues, "ci" (this) and "release" (its checks gate on
   #   the tag auto-release cuts). Different workflows, so both are kept; close them together.
+  # - Forks don't alert (they may have Issues off). With three or more main runs failing at once,
+  #   ci-failure-issue.yml's per-workflow queue keeps only the newest waiting alert, so the issue
+  #   can miss a middle run's comment; the issue itself still opens.
   alert:
     needs: [test, lint, security]
     if: >-
-      always() && github.workflow == 'ci' && github.ref == 'refs/heads/main' &&
+      always() && github.repository == 'treyperrone/warren' && github.workflow == 'ci' &&
+      github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     permissions:
