@@ -3,6 +3,7 @@ package sshkey
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -236,8 +237,12 @@ func leave(path, users, me string) error {
 		return nil // someone is still connected with this key
 	}
 	if _, err := os.Stat(path + ownedSuffix); err == nil {
-		_ = os.Remove(path)
-		_ = os.Remove(path + ownedSuffix)
+		// The marker goes only with the key: a key that couldn't be deleted (Windows, held open
+		// by ssh.exe or a scanner) keeps its claim, so the next connection reuses it instead of
+		// refusing a file it can no longer tell is warren's.
+		if err := os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+			_ = os.Remove(path + ownedSuffix)
+		}
 	}
 	_ = os.Remove(users)
 	return nil

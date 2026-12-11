@@ -183,6 +183,9 @@ func sshICArgs(warrenBin, instanceID, user, keyPath string) ([]string, error) {
 		// would use up the server's MaxAuthTries before the one-time key; the -o IdentityFile
 		// above is the first file key, so without the agent it is the first key offered.
 		"-o", "IdentityAgent=none",
+		// Instance ids are unique and never reused, and the pushed key lasts 60 s: a first-use
+		// host-key prompt read slowly would outlast it and fail the login.
+		"-o", "StrictHostKeyChecking=accept-new",
 		// No connection sharing, whatever ~/.ssh/config says for Host *: a backgrounded master
 		// would keep this ssh's stderr pipe open for ControlPersist and hang warren's screen,
 		// and each TUI connection has its own key anyway.

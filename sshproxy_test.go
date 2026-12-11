@@ -223,3 +223,25 @@ func TestSSHConfigBlockHasNoControlPersist(t *testing.T) {
 		t.Errorf("block sets ControlPersist (%v):\n%s", err, block)
 	}
 }
+
+func TestSSHConfigBlockKeepsKeysOutOfTheAgent(t *testing.T) {
+	block, _ := sshConfigBlock(browser.Favorite{Nickname: "b", InstanceName: "b"}, "u", "", "/w", "linux")
+	if !strings.Contains(block, "AddKeysToAgent no") {
+		t.Error("each one-time key would be added to the agent and pile up there")
+	}
+}
+
+func TestSameFile(t *testing.T) {
+	d := t.TempDir()
+	a := filepath.Join(d, "a")
+	_ = os.WriteFile(a, nil, 0o600)
+	link := filepath.Join(d, "link")
+	if os.Symlink(a, link) == nil && !sameFile(a, link) {
+		t.Error("a symlink to the same binary is the same file")
+	}
+	b := filepath.Join(d, "b")
+	_ = os.WriteFile(b, nil, 0o600)
+	if sameFile(a, b) {
+		t.Error("two binaries are not the same file")
+	}
+}

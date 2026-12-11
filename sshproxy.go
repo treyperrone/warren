@@ -552,6 +552,9 @@ func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (s
 	}
 	fmt.Fprintf(&b, "  IdentityFile \"%s\"\n", idLine)
 	fmt.Fprintf(&b, "  IdentitiesOnly yes\n")
+	// Each session's key is new: added to the agent (AddKeysToAgent under Host * is common on
+	// macOS), dead keys would pile up there and crowd out real ones on other servers.
+	fmt.Fprintf(&b, "  AddKeysToAgent no\n")
 	// The favorite follows a Name tag across repaves, and each rebuild has a new host key.
 	// ssh-proxy empties this file when the name resolves to a new instance id, and accept-new
 	// trusts the new key on first use; a changed key on the same instance is still refused.
@@ -584,15 +587,31 @@ func sshPath(p string) string {
 // stable link into a versioned Cellar). It is absolute either way: VS Code and other GUI apps
 // start ssh without the shell's PATH.
 func warrenPathForSSH() string {
+	self, selfErr := os.Executable()
 	if p, err := exec.LookPath("warren"); err == nil {
 		if abs, err := filepath.Abs(p); err == nil {
-			return abs
+			// Only when it is this same binary: an older install first on PATH may not have
+			// ssh-proxy at all, and the block would name it for good.
+			if selfErr != nil || sameFile(abs, self) {
+				return abs
+			}
 		}
 	}
-	if p, err := os.Executable(); err == nil {
-		return p
+	if selfErr == nil {
+		return self
 	}
 	return "warren"
+}
+
+func sameFile(a, b string) bool {
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	ia, err1 := os.Stat(ra)
+	ib, err2 := os.Stat(rb)
+	return err1 == nil && err2 == nil && os.SameFile(ia, ib)
 }
 
 // hasHostBlock reports whether config already has a Host line naming host, so --write never
@@ -633,6 +652,7 @@ func sshConfigLine(line string) (string, []string) {
 var shadowingKeys = map[string]bool{
 	"user": true, "identityfile": true, "identitiesonly": true, "proxycommand": true, "proxyjump": true,
 	"controlpath": true, "controlmaster": true, "userknownhostsfile": true, "stricthostkeychecking": true,
+	"addkeystoagent": true,
 }
 
 // shadowingWildcards lists the earlier wildcard Host patterns that set an option the appended

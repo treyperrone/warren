@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -389,5 +390,24 @@ func TestSSHConfigPathOnWindowsUsesForwardSlashes(t *testing.T) {
 	}
 	if _, err := sshConfigPathFor(`/home/a\b/id`, "linux"); err == nil {
 		t.Error("a backslash outside Windows must be refused")
+	}
+}
+
+func TestOwnershipStaysWithAKeyThatCouldNotBeDeleted(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("uses directory permissions to make the delete fail")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "id")
+	_ = os.WriteFile(path, []byte("k"), 0o600)
+	_ = os.WriteFile(path+ownedSuffix, nil, 0o600)
+	users := path + ".users"
+	_ = os.MkdirAll(users, 0o700)
+	_ = os.Chmod(dir, 0o500) // nothing in dir can be removed
+	defer os.Chmod(dir, 0o700)
+	_ = leave(path, users, filepath.Join(users, "me"))
+	_ = os.Chmod(dir, 0o700)
+	if _, err := os.Stat(path + ownedSuffix); err != nil {
+		t.Error("the marker went while the key stayed: the next connection would refuse the key")
 	}
 }

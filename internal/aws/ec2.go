@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 )
 
 // Instance is a running EC2 instance.
@@ -162,15 +164,20 @@ func DescribeInstance(ctx context.Context, sess *Session, id string) (inst Insta
 	if err != nil {
 		return Instance{}, false, err
 	}
-	// A filter, not InstanceIds: an unknown id in InstanceIds is an error, where a filter that
-	// matches nothing is simply an empty answer.
+	// InstanceIds, not an instance-id filter: a filtered call pages through the whole region
+	// and can return an empty first page with the match on a later one. An unknown id is then
+	// an error, which here means "not found".
 	out, err := ec2.NewFromConfig(cfg).DescribeInstances(ctx, &ec2.DescribeInstancesInput{
+		InstanceIds: []string{id},
 		Filters: []types.Filter{
-			{Name: aws.String("instance-id"), Values: []string{id}},
 			{Name: aws.String("instance-state-name"), Values: []string{"running"}},
 		},
 	})
 	if err != nil {
+		var ae smithy.APIError
+		if errors.As(err, &ae) && strings.HasPrefix(ae.ErrorCode(), "InvalidInstanceID.") {
+			return Instance{}, false, nil
+		}
 		return Instance{}, false, fmt.Errorf("describe instance: %w", err)
 	}
 	for _, r := range out.Reservations {
