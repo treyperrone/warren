@@ -11,10 +11,12 @@ on:
   workflow_call:
 
 # A second push supersedes the first: cancel the older run rather than paying for a result nobody
-# will read. Tags are excluded — a release run must never be cancelled by an unrelated push.
+# will read. Tags are excluded — a release run must never be cancelled by an unrelated push — and
+# so is main: every main run finishes, so its alert job can use always() and still catch a job
+# that never got a runner, without a superseded run looking like one.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -136,13 +138,15 @@ jobs:
   # - Never when release.yml calls this workflow. A called workflow sees the caller's event and ref,
   #   so a release rehearsal dispatched on main would pass the ref/event checks; github.workflow is
   #   the caller's name there ("release"), which is what rules it out. Release has its own alert.
-  # - !cancelled() rather than always(): the concurrency group above cancels a main run whenever a
-  #   newer push lands, and the newer run reports the same break. A job cancelled on its own (no
-  #   runner, a timeout) while the run was not still alerts.
+  # - Failed or cancelled, with always() like the other alert jobs: a job that never gets a runner
+  #   ends cancelled (v1.5.5's release run, 2026-12-02). Main runs are never cancelled by a newer
+  #   push (see concurrency above), so a cancel here is a real problem or a hand cancel.
+  # - A Go bump that breaks CI can open two issues, "ci" (this) and "release" (its checks gate on
+  #   the tag auto-release cuts). Different workflows, so both are kept; close them together.
   alert:
     needs: [test, lint, security]
     if: >-
-      !cancelled() && github.workflow == 'ci' && github.ref == 'refs/heads/main' &&
+      always() && github.workflow == 'ci' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     permissions:

@@ -1,7 +1,7 @@
 name: ci-failure-issue
 
 # Called by the release and automation workflows when one of their jobs fails or is cancelled,
-# and by ci.yml when CI fails on main. It opens a GitHub
+# and by ci.yml when CI fails or is cancelled on main. It opens a GitHub
 # issue labelled `ci-failure` (or comments on the one already open for that workflow), so the
 # failure reaches the repo owner as a notification instead of waiting to be noticed.
 #
@@ -13,12 +13,6 @@ name: ci-failure-issue
 
 on:
   workflow_call:
-    inputs:
-      # What happened, for the issue text. Callers that alert on failures only pass "failed", so
-      # the issue doesn't send the reader looking for a cancel or a missing runner.
-      outcome:
-        type: string
-        default: failed or was cancelled
 
 permissions:
   issues: write
@@ -39,7 +33,6 @@ jobs:
           REF: ${{ github.ref_name }}
           EVENT: ${{ github.event_name }}
           SHA: ${{ github.sha }}
-          OUTCOME: ${{ inputs.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
         run: |
           set -euo pipefail
@@ -47,13 +40,9 @@ jobs:
             --description "A release, automation or main-branch CI workflow failed or was cancelled" \
             || echo "::warning::could not create or update the ci-failure label"
           export TITLE="CI failure: $WORKFLOW"
-          hint='The reason is in the run log (look for the red ::error annotation).'
-          case "$OUTCOME" in
-            *cancel*) hint='For a failure, the reason is in the run log (look for the red ::error annotation). For a cancel, check whether a job never got a runner ("not acquired by Runner") or the run was cancelled by hand.' ;;
-          esac
           # shellcheck disable=SC2016 # the backticks are Markdown, not command substitution
-          body="$(printf '**%s** %s.\n\n- Run: %s\n- Ref: `%s` (%s)\n- Commit: %s\n\n%s Close this issue once it is fixed; the next failure opens a new one.' \
-            "$WORKFLOW" "$OUTCOME" "$RUN_URL" "$REF" "$EVENT" "$SHA" "$hint")"
+          body="$(printf '**%s** failed or was cancelled.\n\n- Run: %s\n- Ref: `%s` (%s)\n- Commit: %s\n\nFor a failure, the reason is in the run log (look for the red ::error annotation). For a cancel, check whether a job never got a runner ("not acquired by Runner") or the run was cancelled by hand. Close this issue once it is fixed; the next failure opens a new one.' \
+            "$WORKFLOW" "$RUN_URL" "$REF" "$EVENT" "$SHA")"
           # Match the exact title: one open issue per workflow.
           # No --label filter, so an unlabelled issue from the fallback below is still found; jq's
           # [0] instead of `| head -n1`, which under pipefail could fail the step on SIGPIPE.

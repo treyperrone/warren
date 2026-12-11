@@ -101,7 +101,7 @@ jobs:
 
             Release notes: https://go.dev/doc/devel/release#go${{ steps.latest.outputs.latest }}
 
-            This workflow merges this PR itself, then auto-release.yml publishes the next patch release. If a feature landed since the last tag, auto-release fails instead and says so.
+            This workflow merges this PR itself, then dispatches full CI on main (which opens a `ci-failure` issue if it fails) and auto-release.yml, which publishes the next patch release. If a feature landed since the last tag, auto-release fails instead and says so.
 
       - name: merge it and release
         if: steps.latest.outputs.changed == 'true' && steps.pr.outputs.pull-request-number != ''
