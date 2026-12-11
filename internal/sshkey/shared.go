@@ -301,9 +301,10 @@ func withLock(path string, fn func() error) error {
 // so % is doubled; and on Unix it runs a ProxyCommand through a shell, where warren wraps paths
 // in double quotes, so a path holding a double quote, $ or backtick is refused rather than
 // expanded into something else.
-func SSHConfigPath(p string) (string, error) { return sshConfigPathFor(p, runtime.GOOS) }
+func SSHConfigPath(p string) (string, error) { return SSHConfigPathFor(p, runtime.GOOS) }
 
-func sshConfigPathFor(p, goos string) (string, error) {
+// SSHConfigPathFor is SSHConfigPath for the ssh of another OS (ssh-config's block, in tests).
+func SSHConfigPathFor(p, goos string) (string, error) {
 	bad := "\"$`\n"
 	if goos == "windows" {
 		// OpenSSH's tokenizer unescapes a backslash inside double quotes on Windows too, which

@@ -380,15 +380,15 @@ func TestHeartbeatRecreatesASweptRegistration(t *testing.T) {
 }
 
 func TestSSHConfigPathOnWindowsUsesForwardSlashes(t *testing.T) {
-	got, err := sshConfigPathFor(`\\server\share\id`, "windows")
+	got, err := SSHConfigPathFor(`\\server\share\id`, "windows")
 	if err != nil || got != "//server/share/id" {
 		t.Errorf("UNC path = %q, %v; ssh's tokenizer would drop a leading backslash", got, err)
 	}
-	got, _ = sshConfigPathFor(`C:\Users\a b\100%\id`, "windows")
+	got, _ = SSHConfigPathFor(`C:\Users\a b\100%\id`, "windows")
 	if got != "C:/Users/a b/100%%/id" {
 		t.Errorf("got %q", got)
 	}
-	if _, err := sshConfigPathFor(`/home/a\b/id`, "linux"); err == nil {
+	if _, err := SSHConfigPathFor(`/home/a\b/id`, "linux"); err == nil {
 		t.Error("a backslash outside Windows must be refused")
 	}
 }

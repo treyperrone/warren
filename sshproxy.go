@@ -204,7 +204,7 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		// With the user given and the instance named by id, the lookup only fetched the
 		// ssh-user tag, which isn't needed: a throttled or failed DescribeInstances shouldn't
 		// stop the connection (the TUI always connects this way).
-		if a.user == "" || !isInstanceID(ref) {
+		if a.user == "" || !isInstanceID(ref) || errors.Is(err, errNotRunning) {
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
 			return 1
 		}
@@ -227,6 +227,12 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		}
 	}
 
+	// A signal during the lookups: stop before writing a key or opening an SSM session that
+	// the exiting handler would leave behind.
+	isStopping := func() bool { mu.Lock(); defer mu.Unlock(); return stopping }
+	if isStopping() {
+		return 1
+	}
 	if keyConn != nil {
 		// Written before the bridge starts; ssh reads a key that did not exist at its startup
 		// at login, which happens only once this process is bridging the session.
@@ -246,6 +252,9 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		}
 	}
 
+	if isStopping() {
+		return 1
+	}
 	cmd, err := tunnel.SSHSessionCmd(ctx, id, 22, sess)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
@@ -341,6 +350,10 @@ func ambientSession(ctx context.Context) (*awsint.Session, error) {
 // A name must match exactly one running instance: guessing between two hosts called "kali"
 // helps nobody. An id is usable without the lookup, so a role that cannot DescribeInstances
 // still connects; it just loses the ssh-user tag.
+// errNotRunning marks a lookup that worked and found no such running instance, as opposed to one
+// that failed: the first is an answer, the second can be worked around.
+var errNotRunning = errors.New("not found")
+
 func resolveInstance(ctx context.Context, sess *awsint.Session, ref string) (string, map[string]string, error) {
 	if isInstanceID(ref) {
 		inst, ok, err := awsint.DescribeInstance(ctx, sess, ref)
@@ -352,7 +365,7 @@ func resolveInstance(ctx context.Context, sess *awsint.Session, ref string) (str
 			// baffling "Permission denied (publickey)".
 			return "", nil, fmt.Errorf("looking up %s (needed for its %s tag): %w", ref, sshUserTag, err)
 		case !ok:
-			return "", nil, fmt.Errorf("%s is not a running instance in %s", ref, sess.Region)
+			return "", nil, fmt.Errorf("%s is not a running instance in %s: %w", ref, sess.Region, errNotRunning)
 		}
 		return inst.ID, inst.Tags, nil
 	}
@@ -516,8 +529,8 @@ func parseSSHConfigArgs(args []string) (sshConfigArgs, error) {
 // ssh) reuse one authenticated session instead of each running its own proxy and key push.
 // Windows' OpenSSH has no ControlMaster, so they are left out there.
 func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (string, error) {
-	esc := func(p string) (string, error) { return sshkey.SSHConfigPath(sshPath(p)) }
-	bin, err := sshkey.SSHConfigPath(warrenPath)
+	esc := func(p string) (string, error) { return sshkey.SSHConfigPathFor(sshPath(p), goos) }
+	bin, err := sshkey.SSHConfigPathFor(warrenPath, goos)
 	if err != nil {
 		return "", err
 	}
@@ -544,7 +557,7 @@ func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (s
 	fmt.Fprintf(&b, "  User %s\n", user)
 	proxy := fmt.Sprintf(`"%s" ssh-proxy %s --user %%r`, bin, fav.Nickname)
 	if key != "" {
-		k, err := sshkey.SSHConfigPath(absPath(key))
+		k, err := sshkey.SSHConfigPathFor(absPath(key), goos)
 		if err != nil {
 			return "", err
 		}

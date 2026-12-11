@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	awsint "github.com/treyperrone/warren/internal/aws"
 	"github.com/treyperrone/warren/internal/browser"
 	"github.com/treyperrone/warren/internal/credserver"
+	"github.com/treyperrone/warren/internal/sshkey"
 )
 
 func TestParseSSHProxyArgs(t *testing.T) {
@@ -72,8 +74,14 @@ func TestSSHConfigBlock(t *testing.T) {
 		t.Error("Windows OpenSSH has no ControlMaster; the block must leave it out")
 	}
 	pubPath := filepath.Join(t.TempDir(), "id_ed25519.pub")
-	withKey, _ := sshConfigBlock(fav, "u", pubPath, "w", "linux")
-	if !strings.Contains(withKey, `IdentityFile "`+strings.TrimSuffix(pubPath, ".pub")+`"`) || !strings.Contains(withKey, `--key "`+pubPath+`"`) {
+	// The runner's own OS: its temp paths are what the block has to escape.
+	withKey, err := sshConfigBlock(fav, "u", pubPath, "w", runtime.GOOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantID, _ := sshkey.SSHConfigPathFor(sshPath(strings.TrimSuffix(pubPath, ".pub")), runtime.GOOS)
+	wantKey, _ := sshkey.SSHConfigPathFor(pubPath, runtime.GOOS)
+	if !strings.Contains(withKey, `IdentityFile "`+wantID+`"`) || !strings.Contains(withKey, `--key "`+wantKey+`"`) {
 		t.Errorf("long-lived key block:\n%s", withKey)
 	}
 }
@@ -243,5 +251,12 @@ func TestSameFile(t *testing.T) {
 	_ = os.WriteFile(b, nil, 0o600)
 	if sameFile(a, b) {
 		t.Error("two binaries are not the same file")
+	}
+}
+
+func TestSSHConfigBlockEscapesForTheTargetOS(t *testing.T) {
+	block, err := sshConfigBlock(browser.Favorite{Nickname: "b", InstanceName: "b"}, "u", "", `C:\Program Files\warren\warren.exe`, "windows")
+	if err != nil || !strings.Contains(block, `"C:/Program Files/warren/warren.exe"`) {
+		t.Errorf("windows block (%v):\n%s", err, block)
 	}
 }

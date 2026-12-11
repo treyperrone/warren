@@ -55,7 +55,9 @@ var deniedDocument = regexp.MustCompile(`document/([A-Za-z0-9_.-]+)`)
 // document was refused. The connection types are separate permissions, so the useful answer is
 // usually "this role allows a different one", and saying which saves reading an IAM policy.
 // Errors that are not denials pass through unchanged.
-func ExplainStartSessionDenied(err error) error {
+// requested is the document the call asked for ("" for the default shell), used when AWS's
+// message doesn't name one.
+func ExplainStartSessionDenied(err error, requested string) error {
 	if err == nil {
 		return nil
 	}
@@ -66,6 +68,8 @@ func ExplainStartSessionDenied(err error) error {
 	doc := ""
 	if m := deniedDocument.FindStringSubmatch(msg); m != nil {
 		doc = m[1]
+	} else {
+		doc = requested
 	}
 	var why string
 	switch doc {
