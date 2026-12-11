@@ -97,7 +97,14 @@ func (c *Conn) Private() { c.grace = 0 }
 
 // Join registers a connection. Call it first thing, before any slow work: the key must not be
 // deleted between ssh starting (and perhaps preloading it) and this connection taking hold.
-func Join(path string) (*Conn, error) {
+func Join(path string) (*Conn, error) { return join(path, true) }
+
+// JoinExisting is Join for a key in a directory someone else owns and deletes (the TUI's
+// per-connection temp directory): if it is gone, the connection is over, and recreating it
+// would leave a key nobody cleans up.
+func JoinExisting(path string) (*Conn, error) { return join(path, false) }
+
+func join(path string, mkdir bool) (*Conn, error) {
 	// Before creating the lock and registrations beside it: a path holding someone's own key
 	// is refused without leaving files next to it. (Push checks again under the lock.)
 	if _, err := os.Stat(path); err == nil {
@@ -105,7 +112,11 @@ func Join(path string) (*Conn, error) {
 			return nil, fmt.Errorf("refusing to use %s: it exists and is not a key warren made", path)
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if mkdir {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, err
+		}
+	} else if _, err := os.Stat(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	// pid first, so a registration left by a killed process can be recognised as dead; a random

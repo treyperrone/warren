@@ -135,7 +135,11 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		if out == "" {
 			out = defaultIdentityPath(a.target)
 		}
-		keyConn, err = sshkey.Join(out)
+		if a.identityOut != "" {
+			keyConn, err = sshkey.JoinExisting(out)
+		} else {
+			keyConn, err = sshkey.Join(out)
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
 			return 1
@@ -212,6 +216,10 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	id, tags, err := resolveInstance(ctx, sess, ref)
 	if errors.Is(err, errTagsSkipped) {
 		err = nil // connect without the tag
+		if a.user == "" && favUser == "" {
+			fmt.Fprintf(os.Stderr, "warren ssh-proxy: note: can't read %s's %s tag (ec2:DescribeInstances denied); "+
+				"logging in as ec2-user, pass --user to choose\n", ref, sshUserTag)
+		}
 	}
 	if err != nil {
 		// With the user given and the instance named by id, the lookup only fetched the
@@ -554,9 +562,9 @@ func parseSSHConfigArgs(args []string) (sshConfigArgs, error) {
 // unchecked (CVE-2023-51385). A different user needs its own block (ssh-config --user). IdentitiesOnly keeps ssh from offering every agent
 // key before the right one, which a server's MaxAuthTries would cut short.
 //
-// The connection sharing lines make a burst of connections (VS Code opens several, scp after
-// ssh) reuse one authenticated session instead of each running its own proxy and key push.
-// Windows' OpenSSH has no ControlMaster, so they are left out there.
+// No connection sharing (ControlMaster): with ControlPersist the backgrounded master holds the
+// first ssh's stderr open, and without it the first terminal can't return until every shared
+// session (VS Code, scp) has closed. Each connection runs its own proxy and key push instead.
 func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (string, error) {
 	// Absolute, not ~/: ssh expands ~ from the passwd entry and warren from $HOME, and where the
 	// two differ the key would be written somewhere ssh never looks.
@@ -578,10 +586,6 @@ func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (s
 		return "", err
 	}
 	known, err := esc(knownHostsPath(fav.Nickname))
-	if err != nil {
-		return "", err
-	}
-	controlDir, err := esc(filepath.Join(homedir.Dir(), ".ssh", "warren"))
 	if err != nil {
 		return "", err
 	}
@@ -609,14 +613,6 @@ func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (s
 	fmt.Fprintf(&b, "  UserKnownHostsFile \"%s\"\n", known)
 	fmt.Fprintf(&b, "  StrictHostKeyChecking accept-new\n")
 	fmt.Fprintf(&b, "  ProxyCommand %s\n", proxy)
-	if goos != "windows" {
-		// No ControlPersist: a backgrounded master keeps this ProxyCommand, and with it the
-		// first ssh's stderr, alive after that ssh exits, so `out=$(ssh box cmd 2>&1)` would wait
-		// out the persist time. Without it the first ssh stays the master and, when its own
-		// session ends, waits for the sessions sharing it before it exits.
-		fmt.Fprintf(&b, "  ControlMaster auto\n")
-		fmt.Fprintf(&b, "  ControlPath \"%s/cm-%%C\"\n", controlDir)
-	}
 	return b.String(), nil
 }
 

@@ -66,16 +66,13 @@ func TestSSHConfigBlock(t *testing.T) {
 		"  StrictHostKeyChecking accept-new\n",
 		"/.ssh/warren/lab-box/known_hosts\"\n",
 	}
-	if runtime.GOOS != "windows" {
-		wants = append(wants, "  ControlMaster auto\n", "/cm-%C\"\n")
-	}
 	for _, want := range wants {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
 		}
 	}
-	if win, err := sshConfigBlock(fav, "u", "", "w", "windows"); err != nil || strings.Contains(win, "ControlMaster") {
-		t.Error("Windows OpenSSH has no ControlMaster; the block must leave it out")
+	if strings.Contains(block, "ControlMaster") {
+		t.Error("connection sharing hangs the first terminal until every shared session closes")
 	}
 	pubPath := filepath.Join(t.TempDir(), "id_ed25519.pub")
 	// The runner's own OS: its temp paths are what the block has to escape.

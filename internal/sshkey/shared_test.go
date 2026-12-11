@@ -453,3 +453,13 @@ func TestAnUnreadableKeyNobodyUsesIsReplaced(t *testing.T) {
 		t.Errorf("a broken key with no other user should be replaced: %v", err)
 	}
 }
+
+func TestJoinExistingNeverRecreatesTheDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gone")
+	if _, err := JoinExisting(filepath.Join(dir, "id")); err == nil {
+		t.Error("joined a key in a directory that no longer exists")
+	}
+	if _, err := os.Stat(dir); err == nil {
+		t.Error("recreated the TUI's deleted directory")
+	}
+}

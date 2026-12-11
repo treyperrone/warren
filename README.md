@@ -366,8 +366,8 @@ The block runs `warren ssh-proxy my-box --user <user>` with the user written int
 or a git URL into `%r` unchecked. For another user, run `warren ssh-config my-box --user other`
 on a second nickname rather than `ssh other@my-box`. It
 sets `IdentitiesOnly` (so agent keys are not offered ahead of the one-time key and cut short by
-`MaxAuthTries`) and, outside Windows, connection sharing, so VS Code's burst of connections
-reuses one session. Each favorite keeps its own `known_hosts` under `~/.ssh/warren/`, emptied
+`MaxAuthTries`), and no connection sharing: each connection runs its own proxy, so closing one
+terminal never waits on, or drops, a VS Code session. Each favorite keeps its own `known_hosts` under `~/.ssh/warren/`, emptied
 when its Name tag resolves to a new instance id, so a repaved box is trusted on first use instead
 of failing with "REMOTE HOST IDENTIFICATION HAS CHANGED"; a changed key on the same instance is
 still refused. Keys a `Host *` block names with `IdentityFile` are still offered first; if the server

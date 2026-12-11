@@ -817,6 +817,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// actually running — ids rot in a range that repaves, names are policy. Exactly one
 		// running match connects; zero or several drop to the list with the reason on
 		// screen, because guessing between two hosts called "kali" helps nobody.
+		if f := m.pendingFavConn; f != nil && f.InstanceName == awsint.NoName {
+			// Saved before warren refused these: by name it would reach any untagged box.
+			m.pendingFavConn = nil
+			m.notice = "favorite " + f.Nickname + " names an untagged instance — pick it manually and favorite it again"
+		}
 		if f := m.pendingFavConn; f != nil {
 			m.pendingFavConn = nil
 			var matches []awsint.Instance
