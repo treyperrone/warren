@@ -132,7 +132,7 @@ func instanceFrom(i types.Instance) Instance {
 		ID:              aws.ToString(i.InstanceId),
 		PrivateIP:       aws.ToString(i.PrivateIpAddress),
 		Type:            string(i.InstanceType),
-		Name:            "(no name)",
+		Name:            NoName,
 		PlatformDetails: aws.ToString(i.PlatformDetails),
 		Platform:        platformOf(string(i.Platform), aws.ToString(i.PlatformDetails)),
 		Tags:            make(map[string]string, len(i.Tags)),
@@ -151,6 +151,10 @@ func instanceFrom(i types.Instance) Instance {
 	}
 	return inst
 }
+
+// NoName is the placeholder Name of an instance with no Name tag. It names no instance: a lookup
+// by it would match whichever untagged instance happens to be running.
+const NoName = "(no name)"
 
 // DescribeInstance looks up one running instance by id: a single call, where ListInstances pages
 // through the whole region. ok is false when no running instance has that id.

@@ -178,7 +178,7 @@ func runSSHProxy(ctx context.Context, args []string) int {
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
 			return 1
 		}
-		if ref == "" {
+		if ref == "" && fav.InstanceName != awsint.NoName {
 			ref = fav.InstanceName
 		}
 		if ref == "" {
@@ -209,7 +209,7 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		// With the user given and the instance named by id, the lookup only fetched the
 		// ssh-user tag, which isn't needed: a throttled or failed DescribeInstances shouldn't
 		// stop the connection (the TUI always connects this way).
-		if a.user == "" || !isInstanceID(ref) || errors.Is(err, errNotRunning) {
+		if (a.user == "" && favUser == "") || !isInstanceID(ref) || errors.Is(err, errNotRunning) {
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
 			return 1
 		}
@@ -266,6 +266,11 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		return 1
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// Windows OpenSSH ends this process without a signal it can catch, and Windows does not
+	// end a dead parent's children: put this process in a kill-on-close job before starting the
+	// plugin, so the plugin is in it from its first instruction and dies when this process does.
+	// No-op elsewhere.
+	bindChildrenToThisProcess()
 	mu.Lock()
 	if stopping {
 		mu.Unlock()
@@ -283,10 +288,7 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		// can't tell a connection that never started from a remote command that exited 255.
 		_ = os.WriteFile(filepath.Join(filepath.Dir(a.identityOut), sshkey.BridgedMarker), nil, 0o600)
 	}
-	// Windows OpenSSH ends this process without a signal it can catch, and Windows does not
-	// end a dead parent's children: a job object that kills its members when its last handle
-	// closes (this process's, at exit) takes the plugin with it. No-op elsewhere.
-	bindChildToProcess(cmd.Process)
+
 	if err := cmd.Wait(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -745,7 +747,7 @@ func runSSHConfig(ctx context.Context, args []string) int {
 		fmt.Fprintf(os.Stderr, "warren ssh-config: %q is not a favorite — star an SSH connection on the action screen first\n", a.favorite)
 		return 2
 	}
-	if fav.InstanceName == "" {
+	if fav.InstanceName == "" || fav.InstanceName == awsint.NoName {
 		fmt.Fprintf(os.Stderr, "warren ssh-config: favorite %s names no instance; favorite an SSH connection to one\n", fav.Nickname)
 		return 2
 	}

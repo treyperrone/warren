@@ -70,9 +70,13 @@ func WritePrivate(path string, pemBytes []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	// Windows cannot rename over an existing file.
-	_ = os.Remove(path)
-	return os.Rename(tmp.Name(), path)
+	// os.Rename replaces an existing file on every OS (MoveFileEx with REPLACE_EXISTING on
+	// Windows), atomically: there is never a moment with no key file.
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	return nil
 }
 
 // ReadPublic reads a public key for --key. It accepts the .pub file or the private key's path
