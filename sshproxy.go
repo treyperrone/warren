@@ -109,6 +109,11 @@ func runSSHProxy(ctx context.Context, args []string) int {
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: a second argument (%s) only follows a favorite, not an instance id\n", a.instance)
 			return 2
 		}
+	} else if !validNickname(a.target) {
+		// Checked for every favorite, whatever --key says: its name also builds the paths of
+		// its known_hosts and instance files, and the config file is hand-editable.
+		fmt.Fprintf(os.Stderr, "warren ssh-proxy: favorite %q can't name a file (letters, digits, _ . -)\n", a.target)
+		return 2
 	}
 
 	// Take hold of the shared key file before anything slow (SSO, DescribeInstances): ssh may
@@ -118,10 +123,6 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	if a.key == "" {
 		out := a.identityOut
 		if out == "" {
-			if !validNickname(a.target) {
-				fmt.Fprintf(os.Stderr, "warren ssh-proxy: %q can't name a key file\n", a.target)
-				return 2
-			}
 			out = defaultIdentityPath(a.target)
 		}
 		keyConn, err = sshkey.Join(out)

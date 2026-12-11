@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -79,8 +78,8 @@ type Conn struct {
 	path, users, me string
 	once            sync.Once
 	grace           time.Duration
-	pushed          atomic.Bool // a key was chosen for this connection; only then can ssh be using it
 	stopBeat        chan struct{}
+	beatDone        chan struct{}
 }
 
 // Registrations are refreshed every heartbeat; one not refreshed for staleAfter is dead even
@@ -127,9 +126,10 @@ func Join(path string) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.stopBeat = make(chan struct{})
+	c.stopBeat, c.beatDone = make(chan struct{}), make(chan struct{})
 	every := heartbeat // read here, not in the goroutine
 	go func() {
+		defer close(c.beatDone)
 		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
@@ -137,7 +137,10 @@ func Join(path string) (*Conn, error) {
 			case <-t.C:
 				// Rewritten, not just touched: after a long sleep another connection may have
 				// swept this registration as stale, and a touch on a missing file does nothing.
+				// And the time set explicitly: truncating an empty file need not move its mtime.
+				now := time.Now()
 				_ = os.WriteFile(c.me, nil, 0o600)
+				_ = os.Chtimes(c.me, now, now)
 			case <-c.stopBeat:
 				return
 			}
@@ -185,7 +188,6 @@ func (c *Conn) Push(push func(pub string) error) error {
 	if err != nil {
 		return err
 	}
-	c.pushed.Store(true)
 	return push(pub)
 }
 
@@ -203,16 +205,21 @@ func (c *Conn) Release() {
 	}
 	c.once.Do(func() {
 		close(c.stopBeat)
+		<-c.beatDone // a tick in flight must not rewrite the registration after it is removed
 		last := false
 		_ = withLock(c.path+".lock", func() error {
 			_ = os.Remove(c.me)
 			last = sweepDead(c.users) == 0
 			return nil
 		})
-		// A connection that never got as far as a key (sign-in failed, instance not found) only
-		// deregisters. Deleting is left to connections that pushed, which wait out the grace:
-		// another one may be mid-grace right now for an ssh that has just read the key.
-		if !last || !c.pushed.Load() {
+		if !last {
+			return
+		}
+		// Nothing of warren's to delete (this connection failed before any key was made): no
+		// grace to wait. Otherwise every last connection, pushed or not, waits it out, so a key
+		// another ssh has just read is never deleted early and none outlives its sessions.
+		if _, err := os.Stat(c.path + ownedSuffix); err != nil {
+			_ = withLock(c.path+".lock", func() error { return leave(c.path, c.users, c.me) })
 			return
 		}
 		// Last one out. Wait briefly, outside the lock, then delete only if nobody joined.

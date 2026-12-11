@@ -335,15 +335,33 @@ func TestRegistrationNotRefreshedIsDeadEvenIfThePidIsAlive(t *testing.T) {
 	}
 }
 
-func TestAConnectionThatNeverPushedDoesNotDeleteTheKey(t *testing.T) {
+func TestAConnectionThatNeverPushedStillWaitsTheGrace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "box")
 	a, _ := Join(path)
 	_ = a.Push(func(string) error { return nil })
 	_ = os.Remove(a.me) // A has deregistered and is waiting out its grace
 	b, _ := Join(path)  // B fails before pushing (e.g. needs a sign-in)
-	b.Release()
+	b.grace = 200 * time.Millisecond
+	done := make(chan struct{})
+	go func() { b.Release(); close(done) }()
+	time.Sleep(50 * time.Millisecond)
+	c, _ := Join(path) // C's ssh read the key; its proxy registers inside B's grace
+	<-done
 	if _, err := os.Stat(path); err != nil {
-		t.Error("a connection that never pushed deleted the key mid-grace")
+		t.Error("a connection that never pushed deleted the key without waiting the grace")
+	}
+	c.Release()
+}
+
+func TestTheLastConnectionDeletesTheKeyEvenIfItNeverPushed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "box")
+	a, _ := Join(path)
+	b, _ := Join(path)
+	_ = a.Push(func(string) error { return nil })
+	a.Release() // not last: keeps the key
+	b.Release() // last, never pushed
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Error("the key outlived every session")
 	}
 }
 
