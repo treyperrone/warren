@@ -24,6 +24,9 @@ jobs:
     permissions:
       contents: read
       security-events: write
+      # ci.yml's alert job asks for this. It never runs when called from here, but a called
+      # workflow's jobs may not ask for more than the caller grants, or the whole run is rejected.
+      issues: write
 
   release:
     needs: checks

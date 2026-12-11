@@ -127,3 +127,20 @@ jobs:
       # go.sum should already cover this, but it is one command and catches a tampered cache.
       - name: verify module checksums
         run: go mod verify
+
+  # Opens or updates a `ci-failure` issue when CI fails on main, so a broken main reaches the owner
+  # as a notification. See ci-failure-issue.yml.
+  # - Pushes to main only: branches and pull requests fail routinely while work is in progress.
+  # - Not when release.yml calls this workflow (github.workflow is then "release"): release has its
+  #   own alert job, and one failure should open one issue.
+  # - Failure only, not cancelled: the concurrency group above cancels a main run whenever a newer
+  #   push lands, and alerting on every superseded run would be noise. A run that never got a runner
+  #   goes unreported here; the next push runs CI again.
+  alert:
+    needs: [test, lint, security]
+    if: >-
+      always() && github.workflow == 'ci' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && contains(needs.*.result, 'failure')
+    permissions:
+      issues: write
+    uses: ./.github/workflows/ci-failure-issue.yml
