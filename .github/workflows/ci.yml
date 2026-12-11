@@ -1,4 +1,4 @@
-name: ci
+name: ci # the alert job below checks github.workflow == 'ci'; rename both together
 
 on:
   # Every branch, not just main. Work usually lives on a branch before it is a pull request, and
@@ -133,19 +133,18 @@ jobs:
   # - main only: branches and pull requests fail routinely while work is in progress. A push, or a
   #   dispatch (go-update merges with GITHUB_TOKEN, whose push triggers nothing, so it dispatches
   #   this workflow on main afterwards).
-  # - Never when release.yml calls this workflow: that run's ref is a tag, or its event a dispatch
-  #   of release, never a push to main. Release has its own alert job.
-  # - Failure only, and !cancelled() rather than always(): the concurrency group above cancels a
-  #   main run whenever a newer push lands, and the newer run reports the same break. A run that
-  #   never got a runner goes unreported here; the next push runs CI again.
+  # - Never when release.yml calls this workflow. A called workflow sees the caller's event and ref,
+  #   so a release rehearsal dispatched on main would pass the ref/event checks; github.workflow is
+  #   the caller's name there ("release"), which is what rules it out. Release has its own alert.
+  # - !cancelled() rather than always(): the concurrency group above cancels a main run whenever a
+  #   newer push lands, and the newer run reports the same break. A job cancelled on its own (no
+  #   runner, a timeout) while the run was not still alerts.
   alert:
     needs: [test, lint, security]
     if: >-
-      !cancelled() && github.ref == 'refs/heads/main' &&
+      !cancelled() && github.workflow == 'ci' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      contains(needs.*.result, 'failure')
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     permissions:
       issues: write
     uses: ./.github/workflows/ci-failure-issue.yml
-    with:
-      outcome: failed
