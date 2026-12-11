@@ -40,7 +40,7 @@ func TestEphemeralIsFreshEachTime(t *testing.T) {
 }
 
 func TestWritePrivateIsOwnerOnly(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sub", "key")
+	path := filepath.Join(t.TempDir(), "key")
 	if err := WritePrivate(path, []byte("pem")); err != nil {
 		t.Fatal(err)
 	}
@@ -98,5 +98,16 @@ func TestReadPublicFallsBackToThePrivateKeyWithoutAPub(t *testing.T) {
 	want, _ := PublicFromPrivate(path)
 	if got != want {
 		t.Errorf("got %q want %q", got, want)
+	}
+}
+
+// The TUI deletes its key directory when ssh exits; a proxy still writing must not recreate it.
+func TestWritePrivateNeverRecreatesADeletedDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gone")
+	if err := WritePrivate(filepath.Join(dir, "id"), []byte("pem")); err == nil {
+		t.Error("wrote a private key into a directory that no longer existed")
+	}
+	if _, err := os.Stat(dir); err == nil {
+		t.Error("recreated the deleted directory")
 	}
 }

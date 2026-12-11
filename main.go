@@ -37,7 +37,7 @@ usage:
   warren login --code        force device-code for this run even with a saved browser default
   warren login --status      report token liveness without signing in; exit 0 live, 1 not
   warren creds ...           credential_process provider (see: profiles that never go stale)
-  warren ssh-proxy <favorite|instance-id> [--user <u>] [--key <path>]
+  warren ssh-proxy <favorite> | <instance-id> --key <path> [--user <u>]
                              ssh ProxyCommand: SSH over SSM (AWS-StartSSHSession) with a key
                              pushed by EC2 Instance Connect — ephemeral unless --key is given
   warren ssh-config <favorite> [--user <u>] [--key <path>] [--write]

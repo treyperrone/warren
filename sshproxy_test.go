@@ -280,3 +280,12 @@ func TestHostPatternsMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyMatchAllCountsAsShadowing(t *testing.T) {
+	if g := shadowingWildcards("Match host github.com\n  IdentityFile ~/.ssh/gh\n", "lab-box"); len(g) != 0 {
+		t.Errorf("a Match block that can't be judged was reported: %q", g)
+	}
+	if g := shadowingWildcards("Match all\n  User x\n", "lab-box"); len(g) != 1 {
+		t.Errorf("Match all applies to every host; got %q", g)
+	}
+}

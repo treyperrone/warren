@@ -2338,7 +2338,8 @@ func (m *Model) buildSSHUserList() {
 // current identity cannot describe it — only the sso-session flow can, because a favorite
 // replays session → account → role → instance and a profile flow has no such path.
 func (m *Model) connFavCandidateFor(instanceName, connType, sshUser string) *browser.Favorite {
-	if m.selSession == nil || m.selAccount == nil || m.awsSess == nil || m.awsSess.RoleName == "" || instanceName == "" {
+	if m.selSession == nil || m.selAccount == nil || m.awsSess == nil || m.awsSess.RoleName == "" || instanceName == "" ||
+		instanceName == awsint.NoName { // a placeholder: replayed by name it reaches any untagged box
 		return nil
 	}
 	base := profileSlug(m.selAccount.Name, m.awsSess.RoleName) + "-" + profileSlug(instanceName, connType)

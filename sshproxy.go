@@ -122,6 +122,14 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	// already have read an existing key, and the last other connection closing in the meantime
 	// would delete it and leave this one to sign with a different key.
 	var keyConn *sshkey.Conn
+	if a.key == "" && !isFavorite && a.identityOut == "" {
+		// A one-time key for a bare instance id would go to a path no ssh config names, and be
+		// pushed for a user ssh may not log in as: the login can only fail. The TUI passes
+		// --identity-out; by hand, use a favorite with ssh-config, or --key.
+		fmt.Fprintf(os.Stderr, "warren ssh-proxy: with an instance id, give --key <your key> (or use a favorite and `warren ssh-config`): "+
+			"a one-time key would be written where ssh doesn't look\n")
+		return 2
+	}
 	if a.key == "" {
 		out := a.identityOut
 		if out == "" {
@@ -705,7 +713,12 @@ func shadowingWildcards(config, nickname string) []string {
 				}
 			}
 		case kw == "match":
-			inWildcard = "Match " + strings.Join(args, " ")
+			// Only "Match all" is sure to apply; other criteria (host, user, exec…) can't be
+			// judged here, and warning about every Match block teaches people to ignore it.
+			inWildcard = ""
+			if len(args) == 1 && strings.EqualFold(args[0], "all") {
+				inWildcard = "Match all"
+			}
 		case inWildcard != "" && shadowingKeys[kw]:
 			if !seen[inWildcard] {
 				seen[inWildcard] = true
@@ -765,6 +778,9 @@ func runSSHConfig(ctx context.Context, args []string) int {
 		// what every connection through it uses afterwards.
 		if u, err := userFromTag(ctx, fav); err == nil && u != "" {
 			user, source = u, "the instance's "+sshUserTag+" tag"
+		} else if lr := (loginRequiredError{}); errors.As(err, &lr) {
+			fmt.Fprintf(os.Stderr, "warren ssh-config: %v\n", err) // signing in fixes it, not --user
+			return 1
 		} else if err != nil {
 			// The block's User is what ssh passes on every connection, so a guess here would be
 			// written in for good. Ask instead.

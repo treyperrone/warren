@@ -47,13 +47,14 @@ func Ephemeral(comment string) (Pair, error) {
 	return Pair{AuthorizedKey: authorized, PrivatePEM: pem.EncodeToMemory(block)}, nil
 }
 
-// WritePrivate writes a private key where ssh will look for it: the directory 0700, the file
+// WritePrivate writes a private key where ssh will look for it: the file
 // 0600 (ssh refuses a key others can read), and written to a temporary name first so ssh can
 // never read a half-written file.
+//
+// The directory must exist (Join makes it). It is never recreated here: the TUI deletes its
+// per-connection directory when ssh exits, and a proxy still mid-Push must not put a private key
+// back into a directory nobody will delete again.
 func WritePrivate(path string, pemBytes []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
