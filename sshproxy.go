@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -17,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 
 	awsint "github.com/treyperrone/warren/internal/aws"
+	"github.com/treyperrone/warren/internal/awsexec"
 	"github.com/treyperrone/warren/internal/browser"
 	"github.com/treyperrone/warren/internal/homedir"
 	"github.com/treyperrone/warren/internal/sshkey"
@@ -200,6 +202,9 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	}
 
 	id, tags, err := resolveInstance(ctx, sess, ref)
+	if errors.Is(err, errTagsSkipped) {
+		err = nil // connect without the tag
+	}
 	if err != nil {
 		// With the user given and the instance named by id, the lookup only fetched the
 		// ssh-user tag, which isn't needed: a throttled or failed DescribeInstances shouldn't
@@ -273,6 +278,11 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	}
 	plugin = cmd.Process
 	mu.Unlock()
+	if a.identityOut != "" {
+		// For the TUI, beside its key: the session reached the bridge. ssh's exit 255 alone
+		// can't tell a connection that never started from a remote command that exited 255.
+		_ = os.WriteFile(filepath.Join(filepath.Dir(a.identityOut), sshkey.BridgedMarker), nil, 0o600)
+	}
 	// Windows OpenSSH ends this process without a signal it can catch, and Windows does not
 	// end a dead parent's children: a job object that kills its members when its last handle
 	// closes (this process's, at exit) takes the plugin with it. No-op elsewhere.
@@ -319,7 +329,10 @@ func isInstanceID(s string) bool { return instanceIDPattern.MatchString(s) }
 // credential endpoint, or AWS_PROFILE.
 func ambientSession(ctx context.Context) (*awsint.Session, error) {
 	var opts []func(*config.LoadOptions) error
-	if os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "" {
+	// Only warren's own endpoint (its children carry WARREN_SESSION, and AWS_PROFILE stripped):
+	// CloudShell, ECS and EKS set the same variable, and there a profile the user chose wins.
+	if os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "" &&
+		(os.Getenv(awsexec.SessionLabelVar) != "" || os.Getenv("AWS_PROFILE") == "") {
 		// Served by warren (the TUI, warren shell): that endpoint IS the chosen role. main()
 		// strips the sentinel that hides ~/.aws from warren's children, and the SDK consults a
 		// [default] profile's keys, SSO or credential_process before a container endpoint, so
@@ -349,6 +362,9 @@ func ambientSession(ctx context.Context) (*awsint.Session, error) {
 // that failed: the first is an answer, the second can be worked around.
 var errNotRunning = errors.New("not found")
 
+// errTagsSkipped: the instance id is usable, but its tags couldn't be read (lookup denied).
+var errTagsSkipped = errors.New("instance tags unreadable: ec2:DescribeInstances denied")
+
 // resolveInstance turns an instance id or Name tag into an id, plus the instance's tags.
 //
 // A name must match exactly one running instance: guessing between two hosts called "kali"
@@ -359,7 +375,9 @@ func resolveInstance(ctx context.Context, sess *awsint.Session, ref string) (str
 		inst, ok, err := awsint.DescribeInstance(ctx, sess, ref)
 		switch {
 		case err != nil && isDenied(err):
-			return ref, nil, nil // no DescribeInstances permission: connect without the tag
+			// No DescribeInstances permission: usable without the tag, but say it was skipped,
+			// so a caller that must not guess the user (ssh-config) can ask instead.
+			return ref, nil, errTagsSkipped
 		case err != nil:
 			// Throttling, expiry, network: guessing ec2-user here would fail later as a
 			// baffling "Permission denied (publickey)".
@@ -633,7 +651,7 @@ func hasHostBlock(config, host string) bool {
 			continue
 		}
 		for _, h := range args {
-			if strings.EqualFold(h, host) {
+			if strings.EqualFold(strings.Trim(h, `"`), host) {
 				return true
 			}
 		}
@@ -667,7 +685,7 @@ var shadowingKeys = map[string]bool{
 
 // shadowingWildcards lists the earlier wildcard Host patterns that set an option the appended
 // block relies on, so --write can warn instead of silently losing to them.
-func shadowingWildcards(config string) []string {
+func shadowingWildcards(config, nickname string) []string {
 	var found []string
 	// Options before the first Host line apply to every host, ahead of any block.
 	inWildcard := "(options before the first Host line)"
@@ -677,9 +695,11 @@ func shadowingWildcards(config string) []string {
 		switch {
 		case kw == "host":
 			inWildcard = ""
-			for _, a := range args {
-				if strings.ContainsAny(a, "*?") && !strings.HasPrefix(a, "!") {
-					inWildcard = strings.Join(args, " ")
+			if hostPatternsMatch(args, nickname) {
+				for _, a := range args {
+					if strings.ContainsAny(a, "*?") && !strings.HasPrefix(a, "!") {
+						inWildcard = strings.Join(args, " ")
+					}
 				}
 			}
 		case kw == "match":
@@ -692,6 +712,23 @@ func shadowingWildcards(config string) []string {
 		}
 	}
 	return found
+}
+
+// hostPatternsMatch is ssh_config's Host matching: some pattern matches and no negated one does.
+// Patterns use * and ? only; path.Match is a superset that also accepts [], which ssh treats
+// literally, close enough for a warning.
+func hostPatternsMatch(patterns []string, host string) bool {
+	matched := false
+	for _, p := range patterns {
+		p = strings.Trim(p, `"`)
+		neg := strings.HasPrefix(p, "!")
+		ok, _ := path.Match(strings.ToLower(strings.TrimPrefix(p, "!")), strings.ToLower(host))
+		if ok && neg {
+			return false
+		}
+		matched = matched || ok
+	}
+	return matched
 }
 
 // runSSHConfig is `warren ssh-config <favorite> [--write]`: print the block, or append it to
@@ -764,7 +801,7 @@ func runSSHConfig(ctx context.Context, args []string) int {
 	if hasInclude(string(existing)) {
 		fmt.Fprintf(os.Stderr, "note: %s uses Include; warren did not check the included files for a Host %s entry\n", path, fav.Nickname)
 	}
-	for _, w := range shadowingWildcards(string(existing)) {
+	for _, w := range shadowingWildcards(string(existing), fav.Nickname) {
 		fmt.Fprintf(os.Stderr, "warning: the earlier \"%s\" block in %s sets options this entry needs, and ssh uses the first value "+
 			"it finds (an IdentityFile there is offered before warren's key and can use up the server's MaxAuthTries); "+
 			"if `ssh %s` misbehaves, move the new block above it\n", w, path, fav.Nickname)

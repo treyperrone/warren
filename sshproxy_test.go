@@ -96,6 +96,9 @@ func TestHasHostBlock(t *testing.T) {
 			t.Errorf("missed %q", c)
 		}
 	}
+	if !hasHostBlock("Host \"lab-box\"\n", "lab-box") {
+		t.Error("a quoted Host entry for the same name was missed")
+	}
 	if hasHostBlock(cfg, "lab") {
 		t.Error("matched a prefix")
 	}
@@ -103,11 +106,14 @@ func TestHasHostBlock(t *testing.T) {
 
 func TestShadowingWildcards(t *testing.T) {
 	cfg := "Host *\n  User trey\nHost *.corp\n  ForwardAgent yes\nHost !x *\n  ServerAliveInterval 5\nHost web\n  User a\n"
-	got := shadowingWildcards(cfg)
+	got := shadowingWildcards(cfg, "lab-box")
 	if len(got) != 1 || got[0] != "*" {
 		t.Errorf("got %q, want only the Host * that sets User", got)
 	}
-	if g := shadowingWildcards("StrictHostKeyChecking yes\nHost web\n  User a\n"); len(g) != 1 {
+	if g := shadowingWildcards("Host *.corp.internal\n  User jdoe\nHost !lab-box *\n  User x\n", "lab-box"); len(g) != 0 {
+		t.Errorf("patterns that never match lab-box were reported: %q", g)
+	}
+	if g := shadowingWildcards("StrictHostKeyChecking yes\nHost web\n  User a\n", "lab-box"); len(g) != 1 {
 		t.Errorf("options before the first Host line apply to every host; got %q", g)
 	}
 }
@@ -258,5 +264,19 @@ func TestSSHConfigBlockEscapesForTheTargetOS(t *testing.T) {
 	block, err := sshConfigBlock(browser.Favorite{Nickname: "b", InstanceName: "b"}, "u", "", `C:\Program Files\warren\warren.exe`, "windows")
 	if err != nil || !strings.Contains(block, `"C:/Program Files/warren/warren.exe"`) {
 		t.Errorf("windows block (%v):\n%s", err, block)
+	}
+}
+
+func TestHostPatternsMatch(t *testing.T) {
+	for _, c := range []struct {
+		pats []string
+		want bool
+	}{
+		{[]string{"*"}, true}, {[]string{"*.corp"}, false}, {[]string{"lab-*"}, true},
+		{[]string{"!lab-box", "*"}, false}, {[]string{`"LAB-BOX"`}, true},
+	} {
+		if got := hostPatternsMatch(c.pats, "lab-box"); got != c.want {
+			t.Errorf("%q: %v", c.pats, got)
+		}
 	}
 }

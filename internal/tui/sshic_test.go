@@ -49,14 +49,14 @@ func TestSSHFailureOnlyCountsSSHsOwnErrors(t *testing.T) {
 		t.Skip("uses sh")
 	}
 	ok := exec.Command("sh", "-c", "exit 1").Run()
-	if sshFailure(ok, "Connection to i-0abc closed.") != nil {
+	if sshFailure(ok, "Connection to i-0abc closed.", true) != nil {
 		t.Error("a remote shell exiting 1 is a finished session, not a failed connection")
 	}
 	bad := exec.Command("sh", "-c", "exit 255").Run()
-	if err := sshFailure(bad, "warren ssh-proxy: denied"); err == nil || err.Error() != "warren ssh-proxy: denied" {
+	if err := sshFailure(bad, "warren ssh-proxy: denied", true); err == nil || err.Error() != "warren ssh-proxy: denied" {
 		t.Errorf("exit 255: got %v", err)
 	}
-	if sshFailure(nil, "x") != nil {
+	if sshFailure(nil, "x", true) != nil {
 		t.Error("nil in, error out")
 	}
 }
@@ -116,13 +116,13 @@ func TestSSHFailureCountsAKilledSSH(t *testing.T) {
 		t.Skip("uses sh and signals")
 	}
 	killed := exec.Command("sh", "-c", "kill -TERM $$").Run()
-	if sshFailure(killed, "") == nil {
+	if sshFailure(killed, "", true) == nil {
 		t.Error("an ssh killed by a signal was reported as a good session")
 	}
 }
 
 func TestSSHFailureIgnoresWaitDelay(t *testing.T) {
-	if sshFailure(exec.ErrWaitDelay, "Connection to i-0abc closed.") != nil {
+	if sshFailure(exec.ErrWaitDelay, "Connection to i-0abc closed.", true) != nil {
 		t.Error("ssh exited 0 and only a leftover process held stderr: that is a finished session")
 	}
 }
@@ -209,15 +209,15 @@ func TestExit255IsOnlyAFailureWithAnSSHError(t *testing.T) {
 		t.Skip("uses sh")
 	}
 	e255 := exec.Command("sh", "-c", "exit 255").Run()
-	if sshFailure(e255, "some remote output") != nil {
+	if sshFailure(e255, "some remote output", true) != nil {
 		t.Error("a remote command exiting 255 is a finished session")
 	}
 	for _, l := range []string{"Connection to i-0abc closed by remote host.", "client_loop: send disconnect: Broken pipe"} {
-		if sshFailure(e255, l) == nil {
+		if sshFailure(e255, l, true) == nil {
 			t.Errorf("%q is a dropped connection, not a finished session", l)
 		}
 	}
-	if sshFailure(e255, "ubuntu@i-0abc: Permission denied (publickey).") == nil {
+	if sshFailure(e255, "ubuntu@i-0abc: Permission denied (publickey).", true) == nil {
 		t.Error("ssh's own error with 255 is a failed connection")
 	}
 }
@@ -235,5 +235,15 @@ func TestSSHICDoneClearsLoading(t *testing.T) {
 	next, _ := m.Update(msgSSHICDone{name: "x", user: "u"})
 	if next.(*Model).loading {
 		t.Error("the TUI stays on loading… after a resumed Instance Connect session")
+	}
+}
+
+func TestExit255BeforeTheBridgeIsAFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	e255 := exec.Command("sh", "-c", "exit 255").Run()
+	if sshFailure(e255, "Bad owner or permissions on /home/u/.ssh/config", false) == nil {
+		t.Error("ssh failing before any session was reported as a finished session")
 	}
 }

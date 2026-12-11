@@ -106,3 +106,7 @@ func ReadPublic(path string) (string, error) {
 	}
 	return out, nil
 }
+
+// BridgedMarker is the file ssh-proxy leaves beside an --identity-out key once the SSM plugin is
+// running, so the TUI can tell a session that started from one that never did.
+const BridgedMarker = "bridged"

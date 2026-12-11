@@ -110,15 +110,17 @@ func (m *Model) startSSHIC(user, source string) tea.Cmd {
 
 	name := inst.Name
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+		_, berr := os.Stat(filepath.Join(dir, sshkey.BridgedMarker))
+		failure := sshFailure(err, tail.proxyLine(), berr == nil)
 		_ = os.RemoveAll(dir)
-		return msgSSHICDone{name: name, user: user, err: sshFailure(err, tail.proxyLine())}
+		return msgSSHICDone{name: name, user: user, err: failure}
 	})
 }
 
 // sshFailure decides whether ssh's exit was a connection failure. ssh exits with the remote
 // command's status, so a shell whose last command failed exits non-zero after a perfectly good
 // session; only 255 (ssh's own error) or a failure to run ssh at all means it did not connect.
-func sshFailure(err error, lastLine string) error {
+func sshFailure(err error, lastLine string, bridged bool) error {
 	if err == nil {
 		return nil
 	}
@@ -134,9 +136,10 @@ func sshFailure(err error, lastLine string) error {
 		if code >= 0 && code != 255 {
 			return nil
 		}
-		// 255 is ssh's own error code, but also a remote command's status passed through; only
-		// an error line from ssh or the proxy makes it a failed connection.
-		if code == 255 && !looksLikeSSHError(lastLine) {
+		// 255 is ssh's own error code, but also a remote command's status passed through. Never
+		// bridged: ssh failed before any session (a bad ~/.ssh/config, an unknown option). Once
+		// bridged, only an error line from ssh or the proxy makes it a failed connection.
+		if code == 255 && bridged && !looksLikeSSHError(lastLine) {
 			return nil
 		}
 	}
