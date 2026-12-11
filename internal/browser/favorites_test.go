@@ -73,3 +73,11 @@ func TestUniqueNicknameHandlesMultipleCollisions(t *testing.T) {
 		t.Errorf("UniqueNickname = %q, want %q — the first two suffixes are already taken", got, "web-01-rdp-3")
 	}
 }
+
+func TestUsesSSHUser(t *testing.T) {
+	for ct, want := range map[string]bool{"ssh": true, ConnSSHIC: true, "rdp": false, "shell": false, "": false} {
+		if got := (Favorite{ConnType: ct}).UsesSSHUser(); got != want {
+			t.Errorf("%q: %v", ct, got)
+		}
+	}
+}

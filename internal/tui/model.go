@@ -23,6 +23,7 @@ import (
 	"github.com/treyperrone/warren/internal/browser"
 	"github.com/treyperrone/warren/internal/buildinfo"
 	"github.com/treyperrone/warren/internal/credserver"
+	"github.com/treyperrone/warren/internal/sshkey"
 	"github.com/treyperrone/warren/internal/termwin"
 	"github.com/treyperrone/warren/internal/tunnel"
 )
@@ -284,6 +285,13 @@ type Model struct {
 	// consumed in the msgCredsReady handler.
 	resume        resumeKind
 	resumeSSHUser string
+
+	// sshIC is true while the SSH user list is choosing for an "SSH (Instance Connect)"
+	// connection rather than a port-forward SSH tunnel; both share that screen.
+	sshIC               bool
+	resumeSSHUserSource string // where the Instance Connect user came from, for error messages
+	// sshICReauthed caps automatic re-auth at one per user-started Instance Connect attempt.
+	sshICReauthed bool
 
 	// last instance connected to (for banner)
 	lastInstance string
@@ -750,6 +758,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, m.startRDP()
 				case tunnel.KindSSH:
 					return m, m.startSSH(m.resumeSSHUser)
+				case kindSSHIC:
+					return m, m.startSSHIC(m.resumeSSHUser, m.resumeSSHUserSource)
 				}
 			}
 		case resumeS3Buckets:
@@ -807,6 +817,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// actually running — ids rot in a range that repaves, names are policy. Exactly one
 		// running match connects; zero or several drop to the list with the reason on
 		// screen, because guessing between two hosts called "kali" helps nobody.
+		if f := m.pendingFavConn; f != nil && f.InstanceName == awsint.NoName {
+			// Saved before warren refused these: by name it would reach any untagged box.
+			m.pendingFavConn = nil
+			m.notice = "favorite " + f.Nickname + " names an untagged instance — pick it manually and favorite it again"
+		}
 		if f := m.pendingFavConn; f != nil {
 			m.pendingFavConn = nil
 			var matches []awsint.Instance
@@ -836,6 +851,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, m.startShell()
 				case "ssh":
 					return m, m.startSSH(f.SSHUser)
+				case connSSHIC:
+					m.sshICReauthed = false // a fresh attempt by the user
+					return m, m.startSSHIC(f.SSHUser, "favorite "+f.Nickname)
 				case "rdp":
 					m.connType = tunnel.KindRDP
 					return m, m.startRDP()
@@ -849,6 +867,32 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.buildInstanceList()
 		m.screen = screenInstance
+
+	case msgSSHICDone:
+		m.endCredRefresh()
+		m.loading = false // a re-auth resume reaches startSSHIC with the sign-in's spinner still set
+		if sshICNeedsReauth(msg.err) && m.canReauth() && !m.sshICReauthed {
+			m.sshICReauthed = true
+			return m, m.startReauth(resumeConnect)
+		}
+		if msg.err != nil {
+			m.err = fmt.Errorf("ssh to %s: %w", msg.name, msg.err)
+		} else {
+			m.noteConnFavCandidate(msg.name, connSSHIC, msg.user)
+			// The main screen is where "☆ Favorite this connection" is offered, and ssh-config
+			// needs that favorite.
+			m.buildMainList()
+			m.screen = screenMain
+			return m, nil
+		}
+		if len(m.instances) > 0 {
+			m.buildInstanceList()
+			m.screen = screenInstance
+		} else {
+			m.buildMainList()
+			m.screen = screenMain
+		}
+		return m, nil
 
 	case msgShellWindowed:
 		m.noteConnFavCandidate(msg.name, "shell", "")
@@ -1219,6 +1263,10 @@ func (m *Model) handleSelect() tea.Cmd {
 	case screenConnType:
 		return m.selectConnType(selected.value)
 	case screenSSHUser:
+		if m.sshIC {
+			m.sshICReauthed = false // a fresh attempt by the user
+			return m.startSSHIC(selected.value, "the user list")
+		}
 		return m.startSSH(selected.value)
 	case screenMain:
 		return m.handleMainSelect(selected.value)
@@ -1495,6 +1543,8 @@ func (m *Model) selectInstance(id string) tea.Cmd {
 				Type:            inst.Type,
 				Platform:        inst.Platform,
 				PlatformDetails: inst.PlatformDetails,
+				// SSH (Instance Connect) reads the ssh-user tag from here.
+				Tags: inst.Tags,
 			}
 			m.buildConnTypeList()
 			m.screen = screenConnType
@@ -1522,6 +1572,13 @@ func (m *Model) selectConnType(val string) tea.Cmd {
 		return m.startShell()
 	case "ssh":
 		m.connType = tunnel.KindSSH
+		m.sshIC = false
+		m.buildSSHUserList()
+		m.screen = screenSSHUser
+	case connSSHIC:
+		// Always asked, with the ssh-user tag (when set) first: a role that pins ec2:osuser to
+		// another user must still be able to choose it.
+		m.sshIC = true
 		m.buildSSHUserList()
 		m.screen = screenSSHUser
 	case "rdp":
@@ -1750,6 +1807,9 @@ func writeTmuxConf(conf string) (string, error) {
 }
 
 func (m *Model) startSSH(user string) tea.Cmd {
+	// Set here, not by each caller: a re-auth resumes by m.connType, and a favorite path that
+	// skipped setting it resumed as whatever ran last (RDP, or Instance Connect).
+	m.connType = tunnel.KindSSH
 	m.loading = true
 	m.lastInstance = m.selInstance.Name
 	// Remembered so a re-auth triggered by an expired session mid-connect can reconnect the
@@ -1781,6 +1841,7 @@ func (m *Model) startSSH(user string) tea.Cmd {
 }
 
 func (m *Model) startRDP() tea.Cmd {
+	m.connType = tunnel.KindRDP // see startSSH
 	m.loading = true
 	m.lastInstance = m.selInstance.Name
 	port := tunnel.FreePort(13389)
@@ -2237,6 +2298,8 @@ func (m *Model) buildConnTypeList() {
 		item{title: "Shell session", desc: "interactive SSM shell (foreground)", value: "shell"},
 		item{title: "SSH tunnel", desc: "forward port 22, connect with your SSH client", value: "ssh"},
 		item{title: "RDP tunnel", desc: rdpDesc, value: "rdp"},
+		// After RDP, not beside the SSH tunnel: a paused RDP favorite parks the cursor on row 2.
+		item{title: "SSH (Instance Connect)", desc: "SSH over SSM with a one-time key — for roles without port forwarding", value: connSSHIC},
 		item{title: "Quit", desc: "", value: "quit"},
 	}
 	// The platform is named here, on the one screen where it changes the decision, but nothing
@@ -2253,12 +2316,24 @@ func (m *Model) buildConnTypeList() {
 }
 
 func (m *Model) buildSSHUserList() {
-	items := []list.Item{
+	var items []list.Item
+	if m.sshIC && m.selInstance != nil {
+		if u := m.selInstance.Tags[sshUserTag]; u != "" && sshkey.ValidUser(u) {
+			items = append(items, item{title: u, desc: "from this instance's " + sshUserTag + " tag", value: u})
+		}
+	}
+	for _, it := range []list.Item{
 		item{title: "ec2-user", desc: "Amazon Linux, RHEL, CentOS, SUSE", value: "ec2-user"},
 		item{title: "ubuntu", desc: "Ubuntu", value: "ubuntu"},
 		item{title: "admin", desc: "Debian", value: "admin"},
 		item{title: "kali", desc: "Kali Linux", value: "kali"},
 		item{title: "root", desc: "root access", value: "root"},
+	} {
+		// Not twice: the tagged row already offers that user.
+		if len(items) > 0 && it.(item).value == items[0].(item).value {
+			continue
+		}
+		items = append(items, it)
 	}
 	m.list.Title = "Select SSH username  •  Esc=back"
 	m.setListItems(items)
@@ -2268,7 +2343,8 @@ func (m *Model) buildSSHUserList() {
 // current identity cannot describe it — only the sso-session flow can, because a favorite
 // replays session → account → role → instance and a profile flow has no such path.
 func (m *Model) connFavCandidateFor(instanceName, connType, sshUser string) *browser.Favorite {
-	if m.selSession == nil || m.selAccount == nil || m.awsSess == nil || m.awsSess.RoleName == "" || instanceName == "" {
+	if m.selSession == nil || m.selAccount == nil || m.awsSess == nil || m.awsSess.RoleName == "" || instanceName == "" ||
+		instanceName == awsint.NoName { // a placeholder: replayed by name it reaches any untagged box
 		return nil
 	}
 	base := profileSlug(m.selAccount.Name, m.awsSess.RoleName) + "-" + profileSlug(instanceName, connType)

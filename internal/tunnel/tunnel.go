@@ -402,7 +402,9 @@ func startSSMSession(ctx context.Context, instanceID, documentName string, param
 
 	out, err := client.StartSession(ctx, input)
 	if err != nil {
-		return "", "", fmt.Errorf("StartSession: %w", err)
+		// Named, not just passed on: which document was refused is what tells you which other
+		// connection type this role does allow.
+		return "", "", ExplainStartSessionDenied(fmt.Errorf("StartSession: %w", err), documentName)
 	}
 
 	resp := pluginResponse{
