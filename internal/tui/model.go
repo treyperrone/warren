@@ -865,6 +865,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgSSHICDone:
 		m.endCredRefresh()
+		m.loading = false // a re-auth resume reaches startSSHIC with the sign-in's spinner still set
 		if sshICNeedsReauth(msg.err) && m.canReauth() && !m.sshICReauthed {
 			m.sshICReauthed = true
 			return m, m.startReauth(resumeConnect)

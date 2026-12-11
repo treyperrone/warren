@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,9 @@ type msgSSHICDone struct {
 // a private temporary directory, read by ssh at login, and deleted with the directory when ssh
 // exits. Credentials reach the proxy through the same loopback endpoint `warren shell` uses.
 func (m *Model) startSSHIC(user, source string) tea.Cmd {
+	// ssh takes over the terminal at once; nothing is loading. Cleared here because the re-auth
+	// resume path arrives with the sign-in's loading flag still set.
+	m.loading = false
 	inst := m.selInstance
 	if user == "" {
 		user, source = inst.Tags[sshUserTag], "the instance's "+sshUserTag+" tag"
@@ -68,7 +72,7 @@ func (m *Model) startSSHIC(user, source string) tea.Cmd {
 		m.err = fmt.Errorf("locating warren for the ProxyCommand: %w", err)
 		return nil
 	}
-	dir, err := os.MkdirTemp("", "warren-ssh-")
+	dir, err := os.MkdirTemp(keyTempRoot(), "warren-ssh-")
 	if err != nil {
 		m.err = err
 		return nil
@@ -174,6 +178,11 @@ func sshICArgs(warrenBin, instanceID, user, keyPath string) ([]string, error) {
 		// is read at login, by which time it does (checked against OpenSSH 10.0).
 		"-o", `IdentityFile="` + key + `"`, // quoted: %TEMP% can contain spaces
 		"-o", "IdentitiesOnly=yes",
+		// No agent: with IdentitiesOnly ssh still offers agent keys that match a configured
+		// IdentityFile, and it offers those first. A user with several such keys under Host *
+		// would use up the server's MaxAuthTries before the one-time key; the -o IdentityFile
+		// above is the first file key, so without the agent it is the first key offered.
+		"-o", "IdentityAgent=none",
 		// No connection sharing, whatever ~/.ssh/config says for Host *: a backgrounded master
 		// would keep this ssh's stderr pipe open for ControlPersist and hang warren's screen,
 		// and each TUI connection has its own key anyway.
@@ -236,4 +245,23 @@ func looksLikeSSHError(line string) bool {
 		}
 	}
 	return false
+}
+
+// keyTempRoot is where the TUI's per-connection key directory goes. On Unix, MkdirTemp's 0700
+// keeps it private wherever TMPDIR points. Windows ignores those bits and the directory inherits
+// its parent's ACL, so a TEMP pointed at a shared folder would expose the key: the user's own
+// cache directory (under the profile, private by default) is used instead.
+func keyTempRoot() string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	root := filepath.Join(cache, "warren", "ssh")
+	if os.MkdirAll(root, 0o700) != nil {
+		return ""
+	}
+	return root
 }

@@ -296,9 +296,16 @@ func withLock(path string, fn func() error) error {
 // so % is doubled; and on Unix it runs a ProxyCommand through a shell, where warren wraps paths
 // in double quotes, so a path holding a double quote, $ or backtick is refused rather than
 // expanded into something else.
-func SSHConfigPath(p string) (string, error) {
+func SSHConfigPath(p string) (string, error) { return sshConfigPathFor(p, runtime.GOOS) }
+
+func sshConfigPathFor(p, goos string) (string, error) {
 	bad := "\"$`\n"
-	if runtime.GOOS != "windows" {
+	if goos == "windows" {
+		// OpenSSH's tokenizer unescapes a backslash inside double quotes on Windows too, which
+		// turns a UNC \\server\share into \server\share. Windows OpenSSH and warren both take
+		// forward slashes, so use those.
+		p = strings.ReplaceAll(p, `\`, "/")
+	} else {
 		bad += `\` // sh and ssh's own tokenizer both unescape it inside double quotes
 	}
 	if strings.ContainsAny(p, bad) {

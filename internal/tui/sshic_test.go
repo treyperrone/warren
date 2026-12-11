@@ -216,3 +216,19 @@ func TestExit255IsOnlyAFailureWithAnSSHError(t *testing.T) {
 		t.Error("ssh's own error with 255 is a failed connection")
 	}
 }
+
+func TestSSHICArgsDisableTheAgent(t *testing.T) {
+	args, _ := sshICArgs("w", "i-1", "u", "k")
+	if !strings.Contains(strings.Join(args, " "), "IdentityAgent=none") {
+		t.Error("agent keys matching a Host * IdentityFile would be offered before the one-time key")
+	}
+}
+
+func TestSSHICDoneClearsLoading(t *testing.T) {
+	m := platformListModel(t)
+	m.loading = true
+	next, _ := m.Update(msgSSHICDone{name: "x", user: "u"})
+	if next.(*Model).loading {
+		t.Error("the TUI stays on loading… after a resumed Instance Connect session")
+	}
+}

@@ -721,7 +721,8 @@ func runSSHConfig(ctx context.Context, args []string) int {
 	}
 	for _, w := range shadowingWildcards(string(existing)) {
 		fmt.Fprintf(os.Stderr, "warning: the earlier \"%s\" block in %s sets options this entry needs, and ssh uses the first value "+
-			"it finds; if `ssh %s` misbehaves, move the new block above it\n", w, path, fav.Nickname)
+			"it finds (an IdentityFile there is offered before warren's key and can use up the server's MaxAuthTries); "+
+			"if `ssh %s` misbehaves, move the new block above it\n", w, path, fav.Nickname)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "warren"), 0o700); err != nil {
 		fmt.Fprintf(os.Stderr, "warren ssh-config: %v\n", err)

@@ -367,7 +367,9 @@ sets `IdentitiesOnly` (so agent keys are not offered ahead of the one-time key a
 reuses one session. Each favorite keeps its own `known_hosts` under `~/.ssh/warren/`, emptied
 when its Name tag resolves to a new instance id, so a repaved box is trusted on first use instead
 of failing with "REMOTE HOST IDENTIFICATION HAS CHANGED"; a changed key on the same instance is
-still refused.
+still refused. Keys a `Host *` block names with `IdentityFile` are still offered first; if the server
+cuts the login short, move the warren block above that one. The TUI's own connection uses no
+ssh-agent at all, so it can't hit that, but it doesn't forward the agent either.
 
 To use a long-lived key instead, pass `--key ~/.ssh/id_ed25519` to `ssh-proxy` or `ssh-config`.
 Plain SSH that does not go through SSM is not touched: warren only runs for hosts whose
