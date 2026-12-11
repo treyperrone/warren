@@ -201,8 +201,14 @@ func runSSHProxy(ctx context.Context, args []string) int {
 
 	id, tags, err := resolveInstance(ctx, sess, ref)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
-		return 1
+		// With the user given and the instance named by id, the lookup only fetched the
+		// ssh-user tag, which isn't needed: a throttled or failed DescribeInstances shouldn't
+		// stop the connection (the TUI always connects this way).
+		if a.user == "" || !isInstanceID(ref) {
+			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
+			return 1
+		}
+		id, tags = ref, nil
 	}
 	user, source := pickSSHUser(a.user, favUser, tags)
 	if err := sshkey.CheckUser(user, source); err != nil {
@@ -258,6 +264,10 @@ func runSSHProxy(ctx context.Context, args []string) int {
 	}
 	plugin = cmd.Process
 	mu.Unlock()
+	// Windows OpenSSH ends this process without a signal it can catch, and Windows does not
+	// end a dead parent's children: a job object that kills its members when its last handle
+	// closes (this process's, at exit) takes the plugin with it. No-op elsewhere.
+	bindChildToProcess(cmd.Process)
 	if err := cmd.Wait(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -417,10 +427,12 @@ func resetKnownHosts(name, instanceID string) error {
 
 // nicknamePattern is the shape of a name that becomes a file name, an ssh Host and a word in a
 // shell-run ProxyCommand. TUI-made nicknames are slugs already; the config file is hand-editable.
-var nicknamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+// A leading '-' would read as a flag; "." and ".." are directories. Leading '_' or '.' and
+// doubled dots are allowed: profileSlug keeps them, and the TUI names favorites with it.
+var nicknamePattern = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
 
 func validNickname(n string) bool {
-	return nicknamePattern.MatchString(n) && !strings.Contains(n, "..")
+	return nicknamePattern.MatchString(n) && n != "." && n != ".."
 }
 
 // favoriteDir holds everything warren keeps for one favorite's ssh: the key and its lock,
@@ -431,8 +443,8 @@ func favoriteDir(name string) string {
 }
 
 // defaultIdentityPath is where a favorite's ephemeral key is written, and so the IdentityFile its
-// ~/.ssh/config block names: on disk while any connection to it is open (which, with the
-// block's ControlPersist, includes the shared master's linger).
+// ~/.ssh/config block names: on disk while any connection to it is open (including
+// sessions multiplexed over the first one's master).
 func defaultIdentityPath(name string) string { return filepath.Join(favoriteDir(name), "id") }
 
 // absPath expands ~ and makes p absolute. Paths written into ~/.ssh/config or passed through a
@@ -547,9 +559,12 @@ func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (s
 	fmt.Fprintf(&b, "  StrictHostKeyChecking accept-new\n")
 	fmt.Fprintf(&b, "  ProxyCommand %s\n", proxy)
 	if goos != "windows" {
+		// No ControlPersist: a backgrounded master keeps this ProxyCommand, and with it the
+		// first ssh's stderr, alive after that ssh exits, so `out=$(ssh box cmd 2>&1)` would wait
+		// out the persist time. Without it the first ssh stays the master and, when its own
+		// session ends, waits for the sessions sharing it before it exits.
 		fmt.Fprintf(&b, "  ControlMaster auto\n")
 		fmt.Fprintf(&b, "  ControlPath \"%s/cm-%%C\"\n", controlDir)
-		fmt.Fprintf(&b, "  ControlPersist 10m\n")
 	}
 	return b.String(), nil
 }

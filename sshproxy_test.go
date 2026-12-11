@@ -203,14 +203,23 @@ func TestKeyNamedEphemeralIsAPath(t *testing.T) {
 }
 
 func TestValidNickname(t *testing.T) {
-	for _, ok := range []string{"corp-lab-adminrole", "web.01", "a_b"} {
+	for _, ok := range []string{"corp-lab-adminrole", "web.01", "a_b", "_lab-admin-web-sshic", "a..b"} {
 		if !validNickname(ok) {
 			t.Errorf("%q rejected", ok)
 		}
 	}
-	for _, bad := range []string{"a..b", "x;id", "$(id)", "a/b", ".hidden", "", "a b"} {
+	for _, bad := range []string{"..", ".", "-oProxyCommand=x", "x;id", "$(id)", "a/b", `a\b`, "", "a b"} {
 		if validNickname(bad) {
 			t.Errorf("%q accepted as an ssh Host, file name and ProxyCommand word", bad)
 		}
+	}
+}
+
+// A backgrounded master would keep the ProxyCommand, and the first ssh's stderr, alive after
+// that ssh exits: `out=$(ssh box cmd 2>&1)` would hang for the persist time.
+func TestSSHConfigBlockHasNoControlPersist(t *testing.T) {
+	block, err := sshConfigBlock(browser.Favorite{Nickname: "b", InstanceName: "b"}, "u", "", "/w", "linux")
+	if err != nil || strings.Contains(block, "ControlPersist") {
+		t.Errorf("block sets ControlPersist (%v):\n%s", err, block)
 	}
 }

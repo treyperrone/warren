@@ -212,6 +212,11 @@ func TestExit255IsOnlyAFailureWithAnSSHError(t *testing.T) {
 	if sshFailure(e255, "some remote output") != nil {
 		t.Error("a remote command exiting 255 is a finished session")
 	}
+	for _, l := range []string{"Connection to i-0abc closed by remote host.", "client_loop: send disconnect: Broken pipe"} {
+		if sshFailure(e255, l) == nil {
+			t.Errorf("%q is a dropped connection, not a finished session", l)
+		}
+	}
 	if sshFailure(e255, "ubuntu@i-0abc: Permission denied (publickey).") == nil {
 		t.Error("ssh's own error with 255 is a failed connection")
 	}

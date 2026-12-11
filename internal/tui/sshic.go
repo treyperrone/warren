@@ -239,6 +239,7 @@ func looksLikeSSHError(line string) bool {
 		"warren ssh-proxy:", "ssh:", "Permission denied", "Connection closed", "Connection refused",
 		"Connection timed out", "kex_exchange_identification", "Host key verification failed",
 		"Could not resolve", "Too many authentication failures", "banner exchange",
+		"closed by remote host", "client_loop:", "Broken pipe", "Connection reset",
 	} {
 		if strings.Contains(line, marker) {
 			return true
