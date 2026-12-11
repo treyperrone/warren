@@ -42,3 +42,11 @@ func TestDeniedWithoutAResourceFallsBackToTheRequestedDocument(t *testing.T) {
 		t.Errorf("a port forward's denial was explained as %q", got)
 	}
 }
+
+func TestAnInstanceDenialIsNotBlamedOnTheDocument(t *testing.T) {
+	raw := errors.New("StartSession: AccessDeniedException: User: x is not authorized to perform: ssm:StartSession on resource: arn:aws:ec2:us-east-1:1:instance/i-0abc")
+	got := ExplainStartSessionDenied(raw, "AWS-StartPortForwardingSession").Error()
+	if !strings.Contains(got, "on this instance") || strings.Contains(got, "Instance Connect") {
+		t.Errorf("instance denial explained as %q", got)
+	}
+}

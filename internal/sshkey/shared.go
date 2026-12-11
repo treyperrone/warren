@@ -98,6 +98,13 @@ func (c *Conn) Private() { c.grace = 0 }
 // Join registers a connection. Call it first thing, before any slow work: the key must not be
 // deleted between ssh starting (and perhaps preloading it) and this connection taking hold.
 func Join(path string) (*Conn, error) {
+	// Before creating the lock and registrations beside it: a path holding someone's own key
+	// is refused without leaving files next to it. (Push checks again under the lock.)
+	if _, err := os.Stat(path); err == nil {
+		if _, err := os.Stat(path + ownedSuffix); err != nil {
+			return nil, fmt.Errorf("refusing to use %s: it exists and is not a key warren made", path)
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}

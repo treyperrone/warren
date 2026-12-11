@@ -874,6 +874,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.err = fmt.Errorf("ssh to %s: %w", msg.name, msg.err)
 		} else {
 			m.noteConnFavCandidate(msg.name, connSSHIC, msg.user)
+			// The main screen is where "☆ Favorite this connection" is offered, and ssh-config
+			// needs that favorite.
+			m.buildMainList()
+			m.screen = screenMain
+			return m, nil
 		}
 		if len(m.instances) > 0 {
 			m.buildInstanceList()

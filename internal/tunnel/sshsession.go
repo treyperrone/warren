@@ -68,7 +68,7 @@ func ExplainStartSessionDenied(err error, requested string) error {
 	doc := ""
 	if m := deniedDocument.FindStringSubmatch(msg); m != nil {
 		doc = m[1]
-	} else {
+	} else if !onInstance(msg) {
 		doc = requested
 	}
 	var why string
@@ -81,7 +81,7 @@ func ExplainStartSessionDenied(err error, requested string) error {
 		why = "this role can't open SSH sessions over SSM (ssm:StartSession on AWS-StartSSHSession was denied). " +
 			"Try the SSH tunnel (port forwarding) or a shell session"
 	case "SSM-SessionManagerRunShell", "":
-		if strings.Contains(msg, ":instance/") || strings.Contains(msg, ":managed-instance/") {
+		if onInstance(msg) {
 			why = "this role can't start SSM sessions on this instance (ssm:StartSession on the instance was denied)"
 		} else {
 			why = "this role can't open SSM shell sessions (ssm:StartSession was denied)"
@@ -99,3 +99,9 @@ type deniedError struct {
 
 func (e *deniedError) Error() string { return e.why + ": " + e.err.Error() }
 func (e *deniedError) Unwrap() error { return e.err }
+
+// onInstance reports a denial on the instance itself (a tag-scoped policy, say) rather than on a
+// document: no other connection type would fare better, so none should be suggested.
+func onInstance(msg string) bool {
+	return strings.Contains(msg, ":instance/") || strings.Contains(msg, ":managed-instance/")
+}

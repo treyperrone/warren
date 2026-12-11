@@ -79,7 +79,7 @@ func TestSSHConfigBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantID, _ := sshkey.SSHConfigPathFor(sshPath(strings.TrimSuffix(pubPath, ".pub")), runtime.GOOS)
+	wantID, _ := sshkey.SSHConfigPathFor(strings.TrimSuffix(pubPath, ".pub"), runtime.GOOS)
 	wantKey, _ := sshkey.SSHConfigPathFor(pubPath, runtime.GOOS)
 	if !strings.Contains(withKey, `IdentityFile "`+wantID+`"`) || !strings.Contains(withKey, `--key "`+wantKey+`"`) {
 		t.Errorf("long-lived key block:\n%s", withKey)

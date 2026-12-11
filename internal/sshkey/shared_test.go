@@ -247,10 +247,16 @@ func TestNeverTouchesAKeyWarrenDidNotMake(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "id_ed25519")
 	theirs, _ := Ephemeral("their real key")
 	_ = os.WriteFile(path, theirs.PrivatePEM, 0o600)
+	if _, err := Join(path); err == nil {
+		t.Error("Join accepted someone else's key file")
+	}
+	// And under the lock, for a key that appears after Join.
+	_ = os.Remove(path)
 	c, err := Join(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	_ = os.WriteFile(path, theirs.PrivatePEM, 0o600)
 	pushed := false
 	err = c.Push(func(string) error { pushed = true; return nil })
 	if err == nil || pushed {
@@ -409,5 +415,17 @@ func TestOwnershipStaysWithAKeyThatCouldNotBeDeleted(t *testing.T) {
 	_ = os.Chmod(dir, 0o700)
 	if _, err := os.Stat(path + ownedSuffix); err != nil {
 		t.Error("the marker went while the key stayed: the next connection would refuse the key")
+	}
+}
+
+func TestJoinRefusesSomeonesKeyWithoutLeavingFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "id_ed25519")
+	_ = os.WriteFile(path, []byte("theirs"), 0o600)
+	if _, err := Join(path); err == nil {
+		t.Fatal("joined a key warren didn't make")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Errorf("left files beside the user's key: %v", entries)
 	}
 }

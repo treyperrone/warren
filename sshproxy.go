@@ -345,15 +345,15 @@ func ambientSession(ctx context.Context) (*awsint.Session, error) {
 	}, nil
 }
 
+// errNotRunning marks a lookup that worked and found no such running instance, as opposed to one
+// that failed: the first is an answer, the second can be worked around.
+var errNotRunning = errors.New("not found")
+
 // resolveInstance turns an instance id or Name tag into an id, plus the instance's tags.
 //
 // A name must match exactly one running instance: guessing between two hosts called "kali"
 // helps nobody. An id is usable without the lookup, so a role that cannot DescribeInstances
 // still connects; it just loses the ssh-user tag.
-// errNotRunning marks a lookup that worked and found no such running instance, as opposed to one
-// that failed: the first is an answer, the second can be worked around.
-var errNotRunning = errors.New("not found")
-
 func resolveInstance(ctx context.Context, sess *awsint.Session, ref string) (string, map[string]string, error) {
 	if isInstanceID(ref) {
 		inst, ok, err := awsint.DescribeInstance(ctx, sess, ref)
@@ -529,7 +529,9 @@ func parseSSHConfigArgs(args []string) (sshConfigArgs, error) {
 // ssh) reuse one authenticated session instead of each running its own proxy and key push.
 // Windows' OpenSSH has no ControlMaster, so they are left out there.
 func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (string, error) {
-	esc := func(p string) (string, error) { return sshkey.SSHConfigPathFor(sshPath(p), goos) }
+	// Absolute, not ~/: ssh expands ~ from the passwd entry and warren from $HOME, and where the
+	// two differ the key would be written somewhere ssh never looks.
+	esc := func(p string) (string, error) { return sshkey.SSHConfigPathFor(p, goos) }
 	bin, err := sshkey.SSHConfigPathFor(warrenPath, goos)
 	if err != nil {
 		return "", err
@@ -583,16 +585,6 @@ func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (s
 		fmt.Fprintf(&b, "  ControlPath \"%s/cm-%%C\"\n", controlDir)
 	}
 	return b.String(), nil
-}
-
-// sshPath writes a path as ~/… when it is under the home directory, which keeps the block
-// readable and valid if the home directory moves.
-func sshPath(p string) string {
-	home := homedir.Dir()
-	if home != "" && strings.HasPrefix(p, home+string(filepath.Separator)) {
-		return "~/" + filepath.ToSlash(strings.TrimPrefix(p, home+string(filepath.Separator)))
-	}
-	return p
 }
 
 // warrenPathForSSH is the warren binary a ProxyCommand should run. The PATH entry wins over this
