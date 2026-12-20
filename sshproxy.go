@@ -562,9 +562,11 @@ func parseSSHConfigArgs(args []string) (sshConfigArgs, error) {
 // unchecked (CVE-2023-51385). A different user needs its own block (ssh-config --user). IdentitiesOnly keeps ssh from offering every agent
 // key before the right one, which a server's MaxAuthTries would cut short.
 //
-// No connection sharing (ControlMaster): with ControlPersist the backgrounded master holds the
-// first ssh's stderr open, and without it the first terminal can't return until every shared
-// session (VS Code, scp) has closed. Each connection runs its own proxy and key push instead.
+// No connection sharing, written out rather than left unset: a later `Host *` with ControlMaster
+// auto would otherwise apply (ssh takes the first value per option). With ControlPersist the
+// backgrounded master holds the first ssh's stderr open, and without it the first terminal can't
+// return until every shared session (VS Code, scp) has closed. Each connection runs its own proxy
+// and key push instead.
 func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (string, error) {
 	// Absolute, not ~/: ssh expands ~ from the passwd entry and warren from $HOME, and where the
 	// two differ the key would be written somewhere ssh never looks.
@@ -612,6 +614,8 @@ func sshConfigBlock(fav browser.Favorite, user, key, warrenPath, goos string) (s
 	// trusts the new key on first use; a changed key on the same instance is still refused.
 	fmt.Fprintf(&b, "  UserKnownHostsFile \"%s\"\n", known)
 	fmt.Fprintf(&b, "  StrictHostKeyChecking accept-new\n")
+	fmt.Fprintf(&b, "  ControlMaster no\n")
+	fmt.Fprintf(&b, "  ControlPath none\n")
 	fmt.Fprintf(&b, "  ProxyCommand %s\n", proxy)
 	return b.String(), nil
 }

@@ -65,14 +65,19 @@ func TestSSHConfigBlock(t *testing.T) {
 		"/.ssh/warren/lab-box/id\"\n",
 		"  StrictHostKeyChecking accept-new\n",
 		"/.ssh/warren/lab-box/known_hosts\"\n",
+		// Written out, so a later Host * with ControlMaster auto cannot turn sharing on.
+		"  ControlMaster no\n",
+		"  ControlPath none\n",
 	}
 	for _, want := range wants {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
 		}
 	}
-	if strings.Contains(block, "ControlMaster") {
-		t.Error("connection sharing hangs the first terminal until every shared session closes")
+	for _, on := range []string{"ControlMaster auto", "ControlMaster yes", "ControlPersist"} {
+		if strings.Contains(block, on) {
+			t.Errorf("block enables connection sharing (%s): the first terminal hangs until every shared session closes", on)
+		}
 	}
 	pubPath := filepath.Join(t.TempDir(), "id_ed25519.pub")
 	// The runner's own OS: its temp paths are what the block has to escape.
