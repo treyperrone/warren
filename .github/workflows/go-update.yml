@@ -20,7 +20,8 @@ name: go-update
 # see that a bump happened.)
 #
 # A merge made with GITHUB_TOKEN does not fire push triggers either, so after merging this
-# dispatches auto-release.yml itself, which publishes the patch release.
+# dispatches ci.yml (full CI on the merged commit, which alerts if it fails) and auto-release.yml,
+# which publishes the patch release.
 
 on:
   schedule:
@@ -30,7 +31,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  actions: write # dispatch auto-release.yml
+  actions: write # dispatch ci.yml and auto-release.yml
 
 jobs:
   check:
@@ -100,7 +101,7 @@ jobs:
 
             Release notes: https://go.dev/doc/devel/release#go${{ steps.latest.outputs.latest }}
 
-            This workflow merges this PR itself, then auto-release.yml publishes the next patch release. If a feature landed since the last tag, auto-release fails instead and says so.
+            This workflow merges this PR itself, then dispatches full CI on main (which opens a `ci-failure` issue if it fails) and auto-release.yml, which publishes the next patch release. If a feature landed since the last tag, auto-release fails instead and says so.
 
       - name: merge it and release
         if: steps.latest.outputs.changed == 'true' && steps.pr.outputs.pull-request-number != ''
@@ -110,8 +111,14 @@ jobs:
         run: |
           set -euo pipefail
           gh pr merge "$PR" --squash --delete-branch
+          # A merge made with GITHUB_TOKEN triggers no push workflows, so full CI (all three OSes,
+          # -race, lint, gosec) would never run on this commit. Dispatch it first and on its own,
+          # so a failed auto-release dispatch can't skip it; it alerts if it fails.
+          ci_ok=true
+          gh workflow run ci.yml --ref main || { ci_ok=false; echo "::error::could not dispatch ci.yml"; }
           gh workflow run auto-release.yml --ref main
-          echo "merged #$PR and dispatched auto-release"
+          "$ci_ok"
+          echo "merged #$PR and dispatched ci and auto-release"
 
   # Opens or updates a `ci-failure` issue so a failed run notifies the owner. See ci-failure-issue.yml.
   # Cancelled counts too: failure() is false when a needed job was cancelled, which is how a GitHub
