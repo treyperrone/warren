@@ -20,6 +20,7 @@ import (
 	ssooidctypes "github.com/aws/aws-sdk-go-v2/service/ssooidc/types"
 	"github.com/aws/smithy-go"
 
+	"github.com/treyperrone/warren/internal/awscfg"
 	"github.com/treyperrone/warren/internal/browser"
 	"github.com/treyperrone/warren/internal/homedir"
 )
@@ -680,7 +681,7 @@ type PendingLogin struct {
 // StartLogin registers the OIDC client and starts a device authorization, returning the
 // pending login for the caller to surface and then Wait on.
 func StartLogin(ctx context.Context, sess SSOSessionConfig) (*PendingLogin, error) {
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(sess.Region))
+	cfg, err := awscfg.Load(ctx, config.WithRegion(sess.Region))
 	if err != nil {
 		return nil, err
 	}
@@ -818,7 +819,7 @@ func expiryStamp(expiresIn int) string {
 
 // refresh exchanges a refresh token for a new access token — no browser, no user action.
 func refresh(ctx context.Context, sess SSOSessionConfig, rec *tokenRecord) (string, error) {
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(sess.Region))
+	cfg, err := awscfg.Load(ctx, config.WithRegion(sess.Region))
 	if err != nil {
 		return "", err
 	}
@@ -1066,7 +1067,7 @@ func isSessionEnded(err error) bool {
 
 // validate makes the cheapest authenticated call available to prove a token still works.
 func validate(ctx context.Context, sess SSOSessionConfig, token string) error {
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(sess.Region))
+	cfg, err := awscfg.Load(ctx, config.WithRegion(sess.Region))
 	if err != nil {
 		return err
 	}
@@ -1079,7 +1080,7 @@ func validate(ctx context.Context, sess SSOSessionConfig, token string) error {
 
 // ListAccounts returns all SSO accounts for the given token.
 func ListAccounts(ctx context.Context, sess SSOSessionConfig, token string) ([]Account, error) {
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(sess.Region))
+	cfg, err := awscfg.Load(ctx, config.WithRegion(sess.Region))
 	if err != nil {
 		return nil, err
 	}
@@ -1114,7 +1115,7 @@ func ListAccounts(ctx context.Context, sess SSOSessionConfig, token string) ([]A
 
 // ListRoles returns all roles for the given account.
 func ListRoles(ctx context.Context, sess SSOSessionConfig, token, accountID string) ([]string, error) {
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(sess.Region))
+	cfg, err := awscfg.Load(ctx, config.WithRegion(sess.Region))
 	if err != nil {
 		return nil, err
 	}
@@ -1145,7 +1146,7 @@ func ListRoles(ctx context.Context, sess SSOSessionConfig, token, accountID stri
 
 // GetRoleCredentials fetches short-lived credentials for an account+role.
 func GetRoleCredentials(ctx context.Context, sess SSOSessionConfig, token, accountID, role string) (*Session, error) {
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(sess.Region))
+	cfg, err := awscfg.Load(ctx, config.WithRegion(sess.Region))
 	if err != nil {
 		return nil, err
 	}
@@ -1202,7 +1203,7 @@ const defaultProfileRegion = "us-east-1"
 // profile failed at the first API call. Resolving real credentials here fixes every caller
 // at once and keeps profiles and SSO sessions interchangeable from that point on.
 func ProfileSession(ctx context.Context, name string) (*Session, error) {
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithSharedConfigProfile(name))
+	cfg, err := awscfg.Load(ctx, config.WithSharedConfigProfile(name))
 	if err != nil {
 		return nil, fmt.Errorf("loading profile %s: %w", name, err)
 	}
