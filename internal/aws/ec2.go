@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 )
 
 // Instance is a running EC2 instance.
@@ -114,28 +116,7 @@ func ListInstances(ctx context.Context, sess *Session) ([]Instance, error) {
 		}
 		for _, r := range out.Reservations {
 			for _, i := range r.Instances {
-				inst := Instance{
-					ID:              aws.ToString(i.InstanceId),
-					PrivateIP:       aws.ToString(i.PrivateIpAddress),
-					Type:            string(i.InstanceType),
-					Name:            "(no name)",
-					PlatformDetails: aws.ToString(i.PlatformDetails),
-					Platform:        platformOf(string(i.Platform), aws.ToString(i.PlatformDetails)),
-					Tags:            make(map[string]string, len(i.Tags)),
-				}
-				for _, tag := range i.Tags {
-					k, v := aws.ToString(tag.Key), aws.ToString(tag.Value)
-					if k == "" {
-						continue
-					}
-					inst.Tags[k] = v
-					// An empty Name tag is no better than no Name tag; keep the placeholder
-					// so the row does not render as a blank title.
-					if k == "Name" && v != "" {
-						inst.Name = v
-					}
-				}
-				instances = append(instances, inst)
+				instances = append(instances, instanceFrom(i))
 			}
 		}
 	}
@@ -143,4 +124,70 @@ func ListInstances(ctx context.Context, sess *Session) ([]Instance, error) {
 		return instances[i].Name < instances[j].Name
 	})
 	return instances, nil
+}
+
+// instanceFrom converts one DescribeInstances result into an Instance.
+func instanceFrom(i types.Instance) Instance {
+	inst := Instance{
+		ID:              aws.ToString(i.InstanceId),
+		PrivateIP:       aws.ToString(i.PrivateIpAddress),
+		Type:            string(i.InstanceType),
+		Name:            NoName,
+		PlatformDetails: aws.ToString(i.PlatformDetails),
+		Platform:        platformOf(string(i.Platform), aws.ToString(i.PlatformDetails)),
+		Tags:            make(map[string]string, len(i.Tags)),
+	}
+	for _, tag := range i.Tags {
+		k, v := aws.ToString(tag.Key), aws.ToString(tag.Value)
+		if k == "" {
+			continue
+		}
+		inst.Tags[k] = v
+		// An empty Name tag is no better than no Name tag; keep the placeholder
+		// so the row does not render as a blank title.
+		if k == "Name" && v != "" {
+			inst.Name = v
+		}
+	}
+	return inst
+}
+
+// NoName is the placeholder Name of an instance with no Name tag. It names no instance: a lookup
+// by it would match whichever untagged instance happens to be running.
+const NoName = "(no name)"
+
+// DescribeInstance looks up one running instance by id: a single call, where ListInstances pages
+// through the whole region. ok is false when no running instance has that id.
+func DescribeInstance(ctx context.Context, sess *Session, id string) (inst Instance, ok bool, err error) {
+	cfg, err := config.LoadDefaultConfig(ctx,
+		config.WithRegion(sess.Region),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
+			sess.AccessKeyID, sess.SecretAccessKey, sess.SessionToken,
+		)),
+	)
+	if err != nil {
+		return Instance{}, false, err
+	}
+	// InstanceIds, not an instance-id filter: a filtered call pages through the whole region
+	// and can return an empty first page with the match on a later one. An unknown id is then
+	// an error, which here means "not found".
+	out, err := ec2.NewFromConfig(cfg).DescribeInstances(ctx, &ec2.DescribeInstancesInput{
+		InstanceIds: []string{id},
+		Filters: []types.Filter{
+			{Name: aws.String("instance-state-name"), Values: []string{"running"}},
+		},
+	})
+	if err != nil {
+		var ae smithy.APIError
+		if errors.As(err, &ae) && strings.HasPrefix(ae.ErrorCode(), "InvalidInstanceID.") {
+			return Instance{}, false, nil
+		}
+		return Instance{}, false, fmt.Errorf("describe instance: %w", err)
+	}
+	for _, r := range out.Reservations {
+		for _, i := range r.Instances {
+			return instanceFrom(i), true, nil
+		}
+	}
+	return Instance{}, false, nil
 }

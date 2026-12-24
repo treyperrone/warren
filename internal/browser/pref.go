@@ -423,9 +423,18 @@ type Favorite struct {
 	// ids are corpses within the week while names are policy, so a favorite that stored
 	// i-0abc... would quietly rot. Resolution happens at launch, against what is running.
 	InstanceName string `json:"instance_name,omitempty"`
-	ConnType     string `json:"conn_type,omitempty"` // "shell", "ssh" or "rdp"
+	ConnType     string `json:"conn_type,omitempty"` // "shell", "ssh", "rdp" or "sshic" (SSH over SSM via Instance Connect)
 	SSHUser      string `json:"ssh_user,omitempty"`
 }
+
+// ConnSSHIC is the ConnType of SSH over SSM with EC2 Instance Connect.
+const ConnSSHIC = "sshic"
+
+// SSHUserTag is the instance tag that names the OS user for SSH, read by the TUI and ssh-proxy.
+const SSHUserTag = "ssh-user"
+
+// UsesSSHUser reports whether SSHUser means an SSH login for this favorite's connection type.
+func (f Favorite) UsesSSHUser() bool { return f.ConnType == "ssh" || f.ConnType == ConnSSHIC }
 
 // Connects reports whether this favorite carries a connection, or stops at credentials.
 func (f Favorite) Connects() bool { return f.ConnType != "" }
