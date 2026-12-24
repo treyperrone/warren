@@ -1,4 +1,4 @@
-name: ci # the alert job below checks github.workflow == 'ci'; rename both together
+name: ci # the outcome job below checks github.workflow == 'ci'; rename both together
 
 on:
   # Every branch, not just main. Work usually lives on a branch before it is a pull request, and
@@ -15,7 +15,7 @@ on:
 # so is main: each main run gets its own group, by commit, caller and event (cancel-in-progress:
 # false alone would still let a newer run cancel one waiting in the queue). So every main commit
 # is tested, a dispatch or release rehearsal of the same commit never displaces another, and the
-# alert job can use always() without a superseded run looking like a failure.
+# outcome job can use always() without a superseded run looking like a failure.
 concurrency:
   group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}-{1}-{2}', github.sha, github.workflow, github.event_name) || '' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/main' }}
@@ -132,29 +132,57 @@ jobs:
       - name: verify module checksums
         run: go mod verify
 
-  # Opens or updates a `ci-failure` issue when CI fails on main, so a broken main reaches the owner
-  # as a notification. See ci-failure-issue.yml.
+  # Decides whether a main run needs an alert, by reading the run's own job list.
+  # - From the API, not needs.*.result: when a macOS matrix leg never got a runner (run
+  #   51595051962, 2026-12-24), the job ended cancelled and the run failed, but needs.*.result
+  #   held neither 'failure' nor 'cancelled' and the alert was skipped.
   # - main only: branches and pull requests fail routinely while work is in progress. A push, or a
   #   dispatch (go-update merges with GITHUB_TOKEN, whose push triggers nothing, so it dispatches
   #   this workflow on main afterwards).
   # - Never when release.yml calls this workflow. A called workflow sees the caller's event and ref,
   #   so a release rehearsal dispatched on main would pass the ref/event checks; github.workflow is
   #   the caller's name there ("release"), which is what rules it out. Release has its own alert.
-  # - Failed or cancelled, with always() like the other alert jobs: a job that never gets a runner
-  #   ends cancelled (v1.5.5's release run, 2026-12-02). Main runs are never cancelled by a newer
-  #   push (see concurrency above), so a cancel here is a real problem or a hand cancel.
-  # - A Go bump that breaks CI can open two issues, "ci" (this) and "release" (its checks gate on
-  #   the tag auto-release cuts). Different workflows, so both are kept; close them together.
-  # - Forks don't alert (they may have Issues off). With three or more main runs failing at once,
-  #   ci-failure-issue.yml's per-workflow queue keeps only the newest waiting alert, so the issue
-  #   can miss a middle run's comment; the issue itself still opens.
-  alert:
+  # - Main runs are never cancelled by a newer push (see concurrency above), so a cancel here is a
+  #   real problem or a hand cancel.
+  # - Forks don't alert (they may have Issues off).
+  outcome:
     needs: [test, lint, security]
     if: >-
       always() && github.repository == 'treyperrone/warren' && github.workflow == 'ci' &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # to list this run's jobs
+    outputs:
+      bad: ${{ steps.jobs.outputs.bad }}
+    steps:
+      - name: look for jobs that did not succeed
+        id: jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
+        run: |
+          set -euo pipefail
+          # This job is still running, so "completed" leaves it out. Skipped is never a test result here.
+          bad="$(gh api "$JOBS" --jq '[.jobs[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped")
+            | "\(.name): \(.conclusion)"] | join(", ")')"
+          echo "not successful: ${bad:-none}"
+          echo "bad=$bad" >> "$GITHUB_OUTPUT"
+
+  # Opens or updates a `ci-failure` issue when CI fails on main, so a broken main reaches the owner
+  # as a notification. See ci-failure-issue.yml.
+  # - Also when `outcome` itself failed or never got a runner: an unknown result is worth a look.
+  # - A Go bump that breaks CI can open two issues, "ci" (this) and "release" (its checks gate on
+  #   the tag auto-release cuts). Different workflows, so both are kept; close them together.
+  # - With three or more main runs failing at once, ci-failure-issue.yml's per-workflow queue keeps
+  #   only the newest waiting alert, so the issue can miss a middle run's comment; the issue itself
+  #   still opens.
+  alert:
+    needs: outcome
+    if: >-
+      always() && needs.outcome.result != 'skipped' &&
+      (needs.outcome.result != 'success' || needs.outcome.outputs.bad != '')
     permissions:
       issues: write
     uses: ./.github/workflows/ci-failure-issue.yml
