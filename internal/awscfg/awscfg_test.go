@@ -3,7 +3,9 @@ package awscfg
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -126,4 +128,61 @@ source_profile = base
 		}
 	}
 	t.Errorf("all attempts spent within %v: the credential client has the SDK's short backoff", longest)
+}
+
+// The container-credentials endpoint may throttle with a plain-text 429, which the SDK retries
+// only while no retryer is configured.
+func TestLoadRetriesContainerCredentials429(t *testing.T) {
+	isolate(t, "")
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if calls == 1 {
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return
+		}
+		fmt.Fprint(w, `{"AccessKeyId":"a","SecretAccessKey":"b","Token":"c","Expiration":"2099-01-01T00:00:00Z"}`)
+	}))
+	defer srv.Close()
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", srv.URL)
+	cfg, err := Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Credentials.Retrieve(context.Background()); err != nil || calls != 2 {
+		t.Errorf("err = %v after %d calls, want success on the second", err, calls)
+	}
+}
+
+// Auto defaults mode asks the EC2 metadata service where it is running: once per load, not twice.
+func TestLoadProbesMetadataOnce(t *testing.T) {
+	probes := func(load func(context.Context, ...func(*config.LoadOptions) error) (aws.Config, error)) (int, aws.Config) {
+		var mu sync.Mutex
+		n := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			n++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+		t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", srv.URL)
+		cfg, err := load(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return n, cfg
+	}
+	isolate(t, "")
+	t.Setenv("AWS_DEFAULTS_MODE", "auto")
+	want, _ := probes(config.LoadDefaultConfig)
+	got, cfg := probes(Load)
+	if want == 0 || got != want {
+		t.Errorf("metadata requests = %d, want the SDK's own %d", got, want)
+	}
+	if cfg.DefaultsMode != aws.DefaultsModeAuto {
+		t.Errorf("DefaultsMode = %q, want the user's auto", cfg.DefaultsMode)
+	}
 }

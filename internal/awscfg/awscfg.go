@@ -3,10 +3,12 @@ package awscfg
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 )
 
 // oldBackoff is the SDK's backoff from before v1.49: a random wait of up to 2s, then up to 4s.
@@ -28,20 +30,41 @@ func Load(ctx context.Context, opts ...func(*config.LoadOptions) error) (aws.Con
 	if err != nil || cfg.Retryer != nil {
 		return cfg, err
 	}
-	mode, attempts := cfg.RetryMode, cfg.RetryMaxAttempts
-	retryer := func() aws.Retryer {
+	newRetryer := func(extra ...func(*retry.StandardOptions)) aws.Retryer {
+		std := append([]func(*retry.StandardOptions){oldBackoff}, extra...)
 		var r aws.Retryer
-		if mode == aws.RetryModeAdaptive {
+		if cfg.RetryMode == aws.RetryModeAdaptive {
 			r = retry.NewAdaptiveMode(func(o *retry.AdaptiveModeOptions) {
-				o.StandardOptions = append(o.StandardOptions, oldBackoff)
+				o.StandardOptions = append(o.StandardOptions, std...)
 			})
 		} else {
-			r = retry.NewStandard(oldBackoff)
+			r = retry.NewStandard(std...)
 		}
-		if attempts > 0 {
-			r = retry.AddWithMaxAttempts(r, attempts)
+		if cfg.RetryMaxAttempts > 0 {
+			r = retry.AddWithMaxAttempts(r, cfg.RetryMaxAttempts)
 		}
 		return r
 	}
-	return config.LoadDefaultConfig(ctx, append(opts[:len(opts):len(opts)], config.WithRetryer(retryer))...)
+
+	again := append(opts[:len(opts):len(opts)],
+		config.WithRetryer(func() aws.Retryer { return newRetryer() }),
+		// The SDK's own rule for this client (ECS, EKS, CloudShell credentials), which it drops
+		// once a retryer is configured: a plain-text 429 is worth another try.
+		config.WithEndpointCredentialOptions(func(o *endpointcreds.Options) {
+			o.Retryer = newRetryer(retryStatus429)
+		}))
+	if cfg.DefaultsMode == aws.DefaultsModeAuto {
+		// Auto probes the EC2 metadata service, which takes seconds to time out off EC2. The first
+		// load has the answer; copied below.
+		again = append(again, config.WithDefaultsMode(aws.DefaultsModeLegacy))
+	}
+	out, err := config.LoadDefaultConfig(ctx, again...)
+	out.DefaultsMode, out.RuntimeEnvironment = cfg.DefaultsMode, cfg.RuntimeEnvironment
+	return out, err
+}
+
+func retryStatus429(o *retry.StandardOptions) {
+	o.Retryables = append(o.Retryables, retry.RetryableHTTPStatusCode{
+		Codes: map[int]struct{}{http.StatusTooManyRequests: {}},
+	})
 }
