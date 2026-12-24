@@ -133,7 +133,7 @@ jobs:
         run: go mod verify
 
   # Decides whether a main run needs an alert, by reading the run's own job list.
-  # - From the API, not needs.*.result: when a macOS matrix leg never got a runner (run
+  # - From the API, not only needs.*.result: when a macOS matrix leg never got a runner (run
   #   51595051962, 2026-12-24), the job ended cancelled and the run failed, but needs.*.result
   #   held neither 'failure' nor 'cancelled' and the alert was skipped.
   # - main only: branches and pull requests fail routinely while work is in progress. A push, or a
@@ -162,11 +162,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
+          NEEDS_BAD: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: |
           set -euo pipefail
-          # This job is still running, so "completed" leaves it out. Skipped is never a test result here.
-          bad="$(gh api "$JOBS" --jq '[.jobs[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped")
-            | "\(.name): \(.conclusion)"] | join(", ")')"
+          # Every job but this one and the alert after it. The list can lag behind the jobs, so give
+          # stragglers a minute; whatever is still not a completed success then counts as bad.
+          others='[.jobs[] | select(.name | test("^(outcome|alert)( |$)") | not)]'
+          for _ in 1 2 3 4 5 6; do
+            left="$(gh api "$JOBS" --jq "$others"' | map(select(.status != "completed")) | length')"
+            [ "$left" = 0 ] && break
+            sleep "${LAG_WAIT:-10}"
+          done
+          bad="$(gh api "$JOBS" --jq "$others"' | if length < 3 then "job list incomplete" else
+            [.[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "skipped"))
+              | "\(.name): \(.conclusion // .status)"] | join(", ") end')"
+          if [ -z "$bad" ] && [ "$NEEDS_BAD" = true ]; then
+            bad="a needed job failed or was cancelled"
+          fi
           echo "not successful: ${bad:-none}"
           echo "bad=$bad" >> "$GITHUB_OUTPUT"
 
