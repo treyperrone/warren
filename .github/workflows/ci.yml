@@ -158,3 +158,5 @@ jobs:
     permissions:
       issues: write
     uses: ./.github/workflows/ci-failure-issue.yml
+    secrets:
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }} # optional, see ci-failure-issue.yml
