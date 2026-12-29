@@ -972,7 +972,7 @@ func SilentToken(ctx context.Context, sess SSOSessionConfig) (string, error) {
 			// of them won this exact race, it already rotated the refresh token and wrote a
 			// fresh access token here; ours failing with the same InvalidGrantException a truly
 			// dead session produces is then a benign collision, not an ended session.
-			if token, raced := staleRefreshRace(sess.StartURL, rec.AccessToken); raced {
+			if token, raced := awaitRefreshRace(ctx, sess.StartURL, rec.AccessToken); raced {
 				return token, nil
 			}
 			_ = browser.RecordSessionEnd(sess.StartURL, time.Now())
@@ -994,6 +994,30 @@ func staleRefreshRace(startURL, priorAccessToken string) (freshToken string, rac
 		return fresh.AccessToken, true
 	}
 	return "", false
+}
+
+// refreshRaceWait is how long a rejected refresh waits for a winner to show up in the cache.
+var refreshRaceWait = 2 * time.Second
+
+// awaitRefreshRace is staleRefreshRace, repeated for a moment. Connections that start together
+// (VS Code, parallel scp: each is its own `warren ssh-proxy`) spend the same refresh token within
+// milliseconds, so a loser can be rejected before the winner has written its new token. A session
+// that did end only costs this wait before the sign-in it needs anyway.
+func awaitRefreshRace(ctx context.Context, startURL, priorAccessToken string) (string, bool) {
+	deadline := time.Now().Add(refreshRaceWait)
+	for {
+		if token, raced := staleRefreshRace(startURL, priorAccessToken); raced {
+			return token, true
+		}
+		if !time.Now().Before(deadline) {
+			return "", false
+		}
+		select {
+		case <-ctx.Done():
+			return "", false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // LiveToken returns a usable access token, escalating as far as it must — including the full

@@ -137,11 +137,11 @@ func sshFailure(err error, lastLine string, bridged bool) error {
 		if code >= 0 && code != 255 {
 			return nil
 		}
-		// 255 is ssh's own error code, but also a remote command's status passed through. Never
-		// bridged: ssh failed before any session (a bad ~/.ssh/config, an unknown option). Once
-		// bridged, only an error line from ssh or the proxy makes it a failed connection. Nothing at
-		// all on stderr is a failure too: a finished session leaves "Connection to … closed."
-		if code == 255 && bridged && lastLine != "" && !looksLikeSSHError(lastLine) {
+		// 255 is ssh's own error code, but also a remote command's status passed through. Only
+		// ssh's "Connection to … closed." (always shown: sshICArgs sets LogLevel) tells a session
+		// that ran from one that didn't, so anything else is a failure. ssh has too many ways to
+		// word an error to list them.
+		if code == 255 && bridged && sessionClosed(lastLine) {
 			return nil
 		}
 	}
@@ -157,12 +157,15 @@ func (t *tailBuffer) proxyLine() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	lines := strings.Split(strings.TrimSpace(string(t.b)), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if sessionClosed(last) {
+		return last // a proxy note from before the session is not why it ended
+	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		if l := strings.TrimSpace(lines[i]); strings.HasPrefix(l, "warren ssh-proxy:") {
 			return l
 		}
 	}
-	last := strings.TrimSpace(lines[len(lines)-1])
 	// ssh gives the server's reason ("Received disconnect from … Too many authentication
 	// failures") on the line before its closing "Disconnected from …".
 	if len(lines) > 1 && strings.HasPrefix(last, "Disconnected from") {
@@ -260,21 +263,9 @@ func sshICNeedsReauth(err error) bool {
 		strings.Contains(msg, "ExpiredToken") || strings.Contains(msg, "needs a sign-in first")
 }
 
-// looksLikeSSHError reports whether a line is ssh's or warren ssh-proxy's own error, rather than
-// output from the remote side.
-func looksLikeSSHError(line string) bool {
-	for _, marker := range []string{
-		"warren ssh-proxy:", "ssh:", "Permission denied", "Connection closed", "Connection refused",
-		"Connection timed out", "kex_exchange_identification", "Host key verification failed",
-		"Could not resolve", "Too many authentication failures", "banner exchange",
-		"closed by remote host", "client_loop:", "Broken pipe", "Connection reset",
-		"Received disconnect", "Disconnected from", "Unable to negotiate", "Timeout, server",
-	} {
-		if strings.Contains(line, marker) {
-			return true
-		}
-	}
-	return false
+// sessionClosed reports whether ssh's last line says an established session ended normally.
+func sessionClosed(line string) bool {
+	return strings.HasPrefix(line, "Connection to ") && strings.HasSuffix(line, " closed.")
 }
 
 // keyTempRoot is where the TUI's per-connection key directory goes. On Unix, MkdirTemp's 0700

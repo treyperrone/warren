@@ -179,6 +179,7 @@ func TestAmbientSessionPrefersWarrensEndpointOverADefaultProfile(t *testing.T) {
 	}
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", creds)
 	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv(awsexec.SessionLabelVar, "corp/Admin") // awsexec.Env sets it beside the endpoint
 
 	srv, err := credserver.Start()
 	if err != nil {
@@ -198,6 +199,16 @@ func TestAmbientSessionPrefersWarrensEndpointOverADefaultProfile(t *testing.T) {
 	}
 	if sess.AccessKeyID != "ASIACHOSENROLE" {
 		t.Errorf("got %s: the [default] profile won over the role warren served", sess.AccessKeyID)
+	}
+
+	// The same endpoint variable without warren's label is a platform's (CloudShell, EKS): the
+	// user's own profile wins there, as it does for the aws CLI.
+	os.Unsetenv(awsexec.SessionLabelVar)
+	if sess, err = ambientSession(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if sess.AccessKeyID != "AKIADEFAULTWRONG" {
+		t.Errorf("got %s: ~/.aws was ignored on an endpoint warren doesn't serve", sess.AccessKeyID)
 	}
 }
 

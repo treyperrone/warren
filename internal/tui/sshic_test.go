@@ -209,7 +209,7 @@ func TestExit255IsOnlyAFailureWithAnSSHError(t *testing.T) {
 		t.Skip("uses sh")
 	}
 	e255 := exec.Command("sh", "-c", "exit 255").Run()
-	if sshFailure(e255, "some remote output", true) != nil {
+	if sshFailure(e255, "Connection to i-0abc closed.", true) != nil {
 		t.Error("a remote command exiting 255 is a finished session")
 	}
 	for _, l := range []string{"Connection to i-0abc closed by remote host.", "client_loop: send disconnect: Broken pipe"} {
@@ -255,10 +255,13 @@ func TestExit255WithSSHsOwnFinalLines(t *testing.T) {
 	e255 := exec.Command("sh", "-c", "exit 255").Run()
 	reason := "Received disconnect from UNKNOWN port 65535:2: Too many authentication failures"
 	for out, want := range map[string]string{
-		reason + "\r\nDisconnected from UNKNOWN port 65535\r\n":                           reason,
-		"Disconnected from UNKNOWN port 65535\n":                                          "Disconnected from UNKNOWN port 65535",
-		"Unable to negotiate with UNKNOWN port 65535: no matching host key type found.\n": "Unable to negotiate with UNKNOWN port 65535: no matching host key type found.",
-		"Timeout, server i-0abc not responding.\n":                                        "Timeout, server i-0abc not responding.",
+		reason + "\r\nDisconnected from UNKNOWN port 65535\r\n":                                     reason,
+		"Disconnected from UNKNOWN port 65535\n":                                                    "Disconnected from UNKNOWN port 65535",
+		"Unable to negotiate with UNKNOWN port 65535: no matching host key type found.\n":           "Unable to negotiate with UNKNOWN port 65535: no matching host key type found.",
+		"warren ssh-proxy: denied\nConnection closed by UNKNOWN port 65535\n":                       "warren ssh-proxy: denied",
+		"Connection timed out during banner exchange\nConnection to UNKNOWN port 65535 timed out\n": "Connection to UNKNOWN port 65535 timed out",
+		"ssh_dispatch_run_fatal: Connection to UNKNOWN port 65535: incorrect signature\n":           "ssh_dispatch_run_fatal: Connection to UNKNOWN port 65535: incorrect signature",
+		"Timeout, server i-0abc not responding.\n":                                                  "Timeout, server i-0abc not responding.",
 	} {
 		tail := &tailBuffer{max: 4096}
 		_, _ = tail.Write([]byte(out))

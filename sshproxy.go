@@ -372,9 +372,8 @@ func useServedCredentials(region string) {
 func ambientSession(ctx context.Context) (*awsint.Session, error) {
 	var opts []func(*config.LoadOptions) error
 	// Only warren's own endpoint (its children carry WARREN_SESSION, and AWS_PROFILE stripped):
-	// CloudShell, ECS and EKS set the same variable, and there a profile the user chose wins.
-	if os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "" &&
-		(os.Getenv(awsexec.SessionLabelVar) != "" || os.Getenv("AWS_PROFILE") == "") {
+	// CloudShell, ECS and EKS set the same variable, and there ~/.aws is used as the aws CLI would.
+	if os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "" && os.Getenv(awsexec.SessionLabelVar) != "" {
 		// Served by warren (the TUI, warren shell): that endpoint IS the chosen role. main()
 		// strips the sentinel that hides ~/.aws from warren's children, and the SDK consults a
 		// [default] profile's keys, SSO or credential_process before a container endpoint, so
