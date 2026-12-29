@@ -11,6 +11,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+
+	"github.com/treyperrone/warren/internal/awscfg"
 )
 
 // Instance is a running EC2 instance.
@@ -84,7 +86,7 @@ func (i Instance) TagPairs() []string {
 
 // ListInstances returns all running EC2 instances using the given session creds.
 func ListInstances(ctx context.Context, sess *Session) ([]Instance, error) {
-	cfg, err := config.LoadDefaultConfig(ctx,
+	cfg, err := awscfg.Load(ctx,
 		config.WithRegion(sess.Region),
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
 			sess.AccessKeyID, sess.SecretAccessKey, sess.SessionToken,

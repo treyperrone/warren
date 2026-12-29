@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	"github.com/treyperrone/warren/internal/awscfg"
 	"github.com/treyperrone/warren/internal/homedir"
 	"github.com/treyperrone/warren/internal/plugin"
 	"github.com/treyperrone/warren/internal/procgroup"
@@ -381,7 +382,7 @@ type pluginResponse struct {
 // JSON and the endpoint URL needed to invoke the plugin.
 func startSSMSession(ctx context.Context, instanceID, documentName string, params map[string][]string, sess sessionCreds) (string, string, error) {
 	ak, sk, st, region := sess.Creds()
-	cfg, err := config.LoadDefaultConfig(ctx,
+	cfg, err := awscfg.Load(ctx,
 		config.WithRegion(region),
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(ak, sk, st)),
 	)

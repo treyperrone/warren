@@ -14,6 +14,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/treyperrone/warren/internal/awscfg"
 )
 
 // S3Entry is one row of a bucket listing: an object, or a common prefix standing in for a
@@ -65,14 +67,18 @@ func s3Client(ctx context.Context, get SessionSource, region string) (*s3.Client
 	if region == "" {
 		region = get().Region
 	}
-	cfg, err := config.LoadDefaultConfig(ctx,
+	cfg, err := awscfg.Load(ctx,
 		config.WithRegion(region),
 		config.WithCredentialsProvider(get.provider()),
 	)
 	if err != nil {
 		return nil, err
 	}
-	return s3.NewFromConfig(cfg), nil
+	return s3.NewFromConfig(cfg, func(o *s3.Options) {
+		// The SDK logs a line to stderr for every ranged part without a checksum it can verify,
+		// which is most downloads, and those lines land on top of the TUI's screen.
+		o.DisableLogOutputChecksumValidationSkipped = true
+	}), nil
 }
 
 // ListBuckets returns every bucket the credentials can list, sorted by name.
