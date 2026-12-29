@@ -39,6 +39,10 @@ type sshProxyArgs struct {
 	user        string
 	key         string // "" (the default: a fresh key for this connection), or a long-lived key's path
 	identityOut string // where the ephemeral private key is written for ssh to read
+
+	// endpointRegion is passed by the TUI: use only the credentials its endpoint serves, in this
+	// region. See useServedCredentials.
+	endpointRegion string
 }
 
 func parseSSHProxyArgs(args []string) (sshProxyArgs, error) {
@@ -61,6 +65,8 @@ func parseSSHProxyArgs(args []string) (sshProxyArgs, error) {
 			a.key, err = value()
 		case "--identity-out":
 			a.identityOut, err = value()
+		case "--endpoint-region":
+			a.endpointRegion, err = value()
 		default:
 			if strings.HasPrefix(flag, "-") {
 				return a, fmt.Errorf("unknown flag %q", flag)
@@ -206,6 +212,9 @@ func runSSHProxy(ctx context.Context, args []string) int {
 		// No favorite: use whatever credentials the environment holds. This is the path the
 		// TUI takes (it serves credentials to the ssh it launches) and the one that works
 		// inside `warren shell` or with an AWS profile.
+		if a.endpointRegion != "" {
+			useServedCredentials(a.endpointRegion)
+		}
 		sess, err = ambientSession(ctx)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warren ssh-proxy: %v\n", err)
@@ -343,6 +352,20 @@ var instanceIDPattern = regexp.MustCompile(`^i-[0-9a-f]{8}([0-9a-f]{9})?$`)
 // isInstanceID accepts EC2 ids only. SSM hybrid ids (mi-) are excluded on purpose: EC2 Instance
 // Connect cannot push a key to a managed instance, so one could never connect this way.
 func isInstanceID(s string) bool { return instanceIDPattern.MatchString(s) }
+
+// useServedCredentials removes every AWS setting that could outrank warren's credential endpoint
+// and fixes the region. The TUI starts ssh with a clean environment, but ssh runs its ProxyCommand
+// through $SHELL -c, and zsh (~/.zshenv) and fish (config.fish) read their startup files even
+// then: an exported AWS_PROFILE, key pair or AWS_REGION is back by the time this process starts.
+// Only on the TUI's say-so: a profile the user chose for their own ssh-proxy still counts.
+func useServedCredentials(region string) {
+	for _, k := range append(awsint.EnvKeys(), "AWS_DEFAULT_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN") {
+		if k != "AWS_CONTAINER_CREDENTIALS_FULL_URI" && k != "AWS_CONTAINER_AUTHORIZATION_TOKEN" {
+			_ = os.Unsetenv(k)
+		}
+	}
+	_ = os.Setenv("AWS_REGION", region)
+}
 
 // ambientSession resolves credentials and region the way any SDK would: environment, a
 // credential endpoint, or AWS_PROFILE.

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -78,7 +79,7 @@ func (m *Model) startSSHIC(user, source string) tea.Cmd {
 		return nil
 	}
 	keyPath := filepath.Join(dir, "id_ephemeral")
-	args, err := sshICArgs(self, inst.ID, user, keyPath)
+	args, err := sshICArgs(self, inst.ID, user, keyPath, m.awsSess.Region)
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		m.err = err
@@ -138,8 +139,9 @@ func sshFailure(err error, lastLine string, bridged bool) error {
 		}
 		// 255 is ssh's own error code, but also a remote command's status passed through. Never
 		// bridged: ssh failed before any session (a bad ~/.ssh/config, an unknown option). Once
-		// bridged, only an error line from ssh or the proxy makes it a failed connection.
-		if code == 255 && bridged && !looksLikeSSHError(lastLine) {
+		// bridged, only an error line from ssh or the proxy makes it a failed connection. Nothing at
+		// all on stderr is a failure too: a finished session leaves "Connection to … closed."
+		if code == 255 && bridged && lastLine != "" && !looksLikeSSHError(lastLine) {
 			return nil
 		}
 	}
@@ -171,9 +173,11 @@ func (t *tailBuffer) proxyLine() string {
 	return last
 }
 
+var regionPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
 // sshICArgs is the ssh command line: the ephemeral key only (IdentitiesOnly, so agent keys are
 // not offered first and cut short by MaxAuthTries), and warren ssh-proxy as the transport.
-func sshICArgs(warrenBin, instanceID, user, keyPath string) ([]string, error) {
+func sshICArgs(warrenBin, instanceID, user, keyPath, region string) ([]string, error) {
 	bin, err := sshkey.SSHConfigPath(warrenBin)
 	if err != nil {
 		return nil, err
@@ -183,6 +187,13 @@ func sshICArgs(warrenBin, instanceID, user, keyPath string) ([]string, error) {
 		return nil, err
 	}
 	proxy := fmt.Sprintf(`"%s" ssh-proxy %s --user %s --identity-out "%s"`, bin, instanceID, user, key)
+	if region != "" {
+		// Part of a shell command line, and it comes from a config file.
+		if !regionPattern.MatchString(region) {
+			return nil, fmt.Errorf("can't use region %q in an ssh command line", region)
+		}
+		proxy += " --endpoint-region " + region
+	}
 	return []string{
 		// IdentityFile, not -i: ssh drops an -i file that does not exist yet ("Identity file …
 		// not accessible") and the key only appears once the proxy is running. An IdentityFile
@@ -202,6 +213,9 @@ func sshICArgs(warrenBin, instanceID, user, keyPath string) ([]string, error) {
 		// and each TUI connection has its own key anyway.
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=none",
+		// sshFailure tells a refused login from a finished session by ssh's own messages, which
+		// a LogLevel QUIET under Host * would hide.
+		"-o", "LogLevel=INFO",
 		"-o", "ProxyCommand=" + proxy,
 		user + "@" + instanceID,
 	}, nil

@@ -12,7 +12,7 @@ import (
 )
 
 func TestSSHICArgsUseOnlyTheEphemeralKeyAndTheProxy(t *testing.T) {
-	args, err := sshICArgs("/opt/warren", "i-0abc", "ubuntu", "/tmp/w/id")
+	args, err := sshICArgs("/opt/warren", "i-0abc", "ubuntu", "/tmp/w/id", "us-east-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestConnTypeListKeepsRDPOnRowTwo(t *testing.T) {
 }
 
 func TestSSHICArgsTurnOffConnectionSharing(t *testing.T) {
-	args, _ := sshICArgs("w", "i-1", "u", "k")
+	args, _ := sshICArgs("w", "i-1", "u", "k", "us-east-1")
 	line := strings.Join(args, " ")
 	for _, want := range []string{"ControlMaster=no", "ControlPath=none"} {
 		if !strings.Contains(line, want) {
@@ -128,7 +128,7 @@ func TestSSHFailureIgnoresWaitDelay(t *testing.T) {
 }
 
 func TestSSHICArgsEscapePercentAndRefuseShellSyntax(t *testing.T) {
-	args, err := sshICArgs("/opt/w%x/warren", "i-1", "u", "/tmp/a%d/id")
+	args, err := sshICArgs("/opt/w%x/warren", "i-1", "u", "/tmp/a%d/id", "us-east-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestSSHICArgsEscapePercentAndRefuseShellSyntax(t *testing.T) {
 		t.Errorf("%% not doubled for ssh token expansion: %s", line)
 	}
 	for _, bad := range []string{"/tmp/$HOME/id", "/tmp/`id`/k", `/tmp/a"b/k`} {
-		if _, err := sshICArgs("/w", "i-1", "u", bad); err == nil {
+		if _, err := sshICArgs("/w", "i-1", "u", bad, "us-east-1"); err == nil {
 			t.Errorf("%q accepted into a shell-run ProxyCommand", bad)
 		}
 	}
@@ -223,7 +223,7 @@ func TestExit255IsOnlyAFailureWithAnSSHError(t *testing.T) {
 }
 
 func TestSSHICArgsDisableTheAgent(t *testing.T) {
-	args, _ := sshICArgs("w", "i-1", "u", "k")
+	args, _ := sshICArgs("w", "i-1", "u", "k", "us-east-1")
 	if !strings.Contains(strings.Join(args, " "), "IdentityAgent=none") {
 		t.Error("agent keys matching a Host * IdentityFile would be offered before the one-time key")
 	}
@@ -293,5 +293,27 @@ func TestIdentitySlugNeverStartsWithADash(t *testing.T) {
 	m.selAccount.Name = "Corp Lab"
 	if got := m.identitySlug(); got != "corp-lab-adminrole" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestSSHICArgsPinTheRegionAndLogLevel(t *testing.T) {
+	args, err := sshICArgs("/w", "i-1", "u", "/k", "eu-west-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := strings.Join(args, " "); !strings.Contains(j, "--endpoint-region eu-west-1") || !strings.Contains(j, "LogLevel=INFO") {
+		t.Errorf("a shell startup file or a Host * block would win: %s", j)
+	}
+	if _, err := sshICArgs("/w", "i-1", "u", "/k", "x;id"); err == nil {
+		t.Error("a region with shell syntax reached the ProxyCommand")
+	}
+}
+
+func TestExit255WithNoOutputIsAFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	if sshFailure(exec.Command("sh", "-c", "exit 255").Run(), "", true) == nil {
+		t.Error("ssh failing silently was reported as a finished session")
 	}
 }

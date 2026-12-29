@@ -12,6 +12,7 @@ import (
 
 	awsint "github.com/treyperrone/warren/internal/aws"
 	"github.com/treyperrone/warren/internal/browser"
+	"github.com/treyperrone/warren/internal/awsexec"
 	"github.com/treyperrone/warren/internal/credserver"
 	"github.com/treyperrone/warren/internal/sshkey"
 )
@@ -293,5 +294,38 @@ func TestOnlyMatchAllCountsAsShadowing(t *testing.T) {
 	}
 	if g := shadowingWildcards("Match all\n  User x\n", "lab-box"); len(g) != 1 {
 		t.Errorf("Match all applies to every host; got %q", g)
+	}
+}
+
+// ssh runs the ProxyCommand through the login shell, whose startup file can export these again.
+func TestServedCredentialsBeatAShellStartupFile(t *testing.T) {
+	srv, err := credserver.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.Set(&awsint.Session{AccessKeyID: "ASIACHOSENROLE", SecretAccessKey: "s", SessionToken: "t",
+		Expires: time.Now().Add(time.Hour)})
+	for _, k := range []string{"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	for _, kv := range append(srv.Env(), awsexec.SessionLabelVar+"=x", "AWS_PROFILE=work", "AWS_DEFAULT_PROFILE=work",
+		"AWS_ACCESS_KEY_ID=AKIAWRONG", "AWS_SECRET_ACCESS_KEY=x", "AWS_REGION=eu-central-1",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/wrong", "AWS_WEB_IDENTITY_TOKEN_FILE=/wrong", "AWS_ROLE_ARN=wrong") {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	a, err := parseSSHProxyArgs([]string{"i-0123456789abcdef0", "--endpoint-region", "us-west-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	useServedCredentials(a.endpointRegion)
+	sess, err := ambientSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.AccessKeyID != "ASIACHOSENROLE" || sess.Region != "us-west-2" {
+		t.Errorf("got %s in %s, want the served role in us-west-2", sess.AccessKeyID, sess.Region)
 	}
 }
