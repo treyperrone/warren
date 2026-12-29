@@ -386,4 +386,11 @@ func TestAmbientSessionInWarrenShellUsesTheServedRole(t *testing.T) {
 	if sess.AccessKeyID != "ASIACHOSENROLE" {
 		t.Errorf("got %s, want the role the shell was opened for", sess.AccessKeyID)
 	}
+
+	// The same name from the project's own config file can be another account.
+	t.Setenv("AWS_PROFILE", "work")
+	t.Setenv("AWS_CONFIG_FILE", "/project/aws/config")
+	if _, err := ambientSession(context.Background()); err == nil {
+		t.Error("connected although AWS_CONFIG_FILE may give the profile name another meaning")
+	}
 }

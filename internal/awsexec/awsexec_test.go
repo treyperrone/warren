@@ -560,3 +560,17 @@ func TestChildCannotReadTheHiddenProfileFiles(t *testing.T) {
 		t.Error("the child sees something at the path meant to hide the ambient profile files")
 	}
 }
+
+func TestEnvStripsOtherIdentitiesTheSDKPrefers(t *testing.T) {
+	env := Env([]string{"AWS_ACCESS_KEY=AKIAWRONG", "AWS_SECRET_KEY=x", "AWS_WEB_IDENTITY_TOKEN_FILE=/pod/token", "HOME=/h"},
+		&awsint.Session{Region: "us-east-1"}, "AWS_CONTAINER_CREDENTIALS_FULL_URI=http://127.0.0.1:1/")
+	joined := strings.Join(env, "\n")
+	for _, k := range []string{"AWS_ACCESS_KEY=", "AWS_SECRET_KEY=", "AWS_WEB_IDENTITY_TOKEN_FILE="} {
+		if strings.Contains(joined, k) {
+			t.Errorf("%s reached the child and would outrank the role picked", k)
+		}
+	}
+	if !strings.Contains(joined, "HOME=/h") {
+		t.Error("an unrelated variable was dropped")
+	}
+}

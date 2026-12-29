@@ -390,7 +390,10 @@ func ambientSession(ctx context.Context) (*awsint.Session, error) {
 	// CloudShell, ECS and EKS set the same variable, and there ~/.aws is used as the aws CLI would.
 	if label := os.Getenv(awsexec.SessionLabelVar); label != "" && os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "" {
 		// A shell opened for a named profile, with that same profile set: one identity, no conflict.
-		if p := os.Getenv("AWS_PROFILE"); p != "" && label == "profile:"+p {
+		// Not with a config file of its own (a project's direnv), where the name can mean another
+		// account; warren's own placeholder for these is already gone, see main().
+		if p := os.Getenv("AWS_PROFILE"); p != "" && label == "profile:"+p &&
+			os.Getenv("AWS_CONFIG_FILE") == "" && os.Getenv("AWS_SHARED_CREDENTIALS_FILE") == "" {
 			_ = os.Unsetenv("AWS_PROFILE")
 		}
 		// Any other means a different identity than the one on the label: chosen, or put back by
