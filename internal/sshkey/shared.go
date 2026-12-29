@@ -2,6 +2,7 @@ package sshkey
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -142,7 +143,7 @@ func join(path string, mkdir bool) (*Conn, error) {
 		// as the session ends is the better trade there.
 		c.grace = 0
 	}
-	c.me = filepath.Join(c.users, strconv.Itoa(os.Getpid())+"-"+hex.EncodeToString(suffix))
+	c.me = filepath.Join(c.users, strconv.Itoa(os.Getpid())+"-"+hex.EncodeToString(suffix)+"-"+hostID)
 	err := withLock(path+".lock", func() error {
 		if err := os.MkdirAll(c.users, 0o700); err != nil {
 			return err
@@ -287,16 +288,28 @@ func leave(path, users, me string) error {
 	return nil
 }
 
+// hostID names the machine and, on Linux, the pid namespace a registration's pid belongs to. A
+// home directory can be shared (NFS, a container that mounts ~/.ssh), and a live connection on
+// the other side would otherwise look like a dead process here and lose its key.
+var hostID = func() string {
+	name, _ := os.Hostname()
+	ns, _ := os.Readlink("/proc/self/ns/pid")
+	sum := sha256.Sum256([]byte(name + "\x00" + ns))
+	return hex.EncodeToString(sum[:4])
+}()
+
 // sweepDead removes registrations whose process is gone and returns how many live ones remain.
 func sweepDead(users string) int {
 	entries, _ := os.ReadDir(users)
 	live := 0
 	for _, e := range entries {
-		pidPart, _, _ := strings.Cut(e.Name(), "-")
-		pid, err := strconv.Atoi(pidPart)
+		parts := strings.SplitN(e.Name(), "-", 3) // pid, random, host
+		pid, err := strconv.Atoi(parts[0])
+		// A pid means nothing on another machine: only the heartbeat speaks for that one.
+		elsewhere := len(parts) == 3 && parts[2] != hostID
 		info, ierr := e.Info()
 		stale := ierr != nil || time.Since(info.ModTime()) > staleAfter
-		if err != nil || stale || !processAlive(pid) {
+		if err != nil || stale || (!elsewhere && !processAlive(pid)) {
 			_ = os.Remove(filepath.Join(users, e.Name()))
 			continue
 		}

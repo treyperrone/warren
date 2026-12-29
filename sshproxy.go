@@ -373,7 +373,10 @@ func ambientSession(ctx context.Context) (*awsint.Session, error) {
 	var opts []func(*config.LoadOptions) error
 	// Only warren's own endpoint (its children carry WARREN_SESSION, and AWS_PROFILE stripped):
 	// CloudShell, ECS and EKS set the same variable, and there ~/.aws is used as the aws CLI would.
-	if os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "" && os.Getenv(awsexec.SessionLabelVar) != "" {
+	// A profile named inside a `warren shell` is the user's choice (the TUI's never gets here: see
+	// useServedCredentials), and with the files hidden the SDK would fail on it.
+	if os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "" && os.Getenv(awsexec.SessionLabelVar) != "" &&
+		os.Getenv("AWS_PROFILE") == "" {
 		// Served by warren (the TUI, warren shell): that endpoint IS the chosen role. main()
 		// strips the sentinel that hides ~/.aws from warren's children, and the SDK consults a
 		// [default] profile's keys, SSO or credential_process before a container endpoint, so

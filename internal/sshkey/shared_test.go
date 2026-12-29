@@ -474,3 +474,35 @@ func TestAKeyBeingDeletedIsNotSomeoneElses(t *testing.T) {
 		t.Error("a key without warren's marker must be refused")
 	}
 }
+
+func TestAConnectionOnAnotherMachineKeepsTheKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "id")
+	c, err := Join(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.grace = 0
+	if err := c.Push(func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(c.users, "2147483646-aabbccdd-otherhost") // no such pid here
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.Release()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("deleted a key a live connection on another machine is using")
+	}
+	// Its heartbeat stopped: dead, so the next connection to close cleans up.
+	old := time.Now().Add(-2 * staleAfter)
+	_ = os.Chtimes(other, old, old)
+	c2, err := Join(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2.grace = 0
+	c2.Release()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Error("a stale registration from another machine kept the key on disk")
+	}
+}

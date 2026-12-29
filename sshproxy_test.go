@@ -340,3 +340,24 @@ func TestServedCredentialsBeatAShellStartupFile(t *testing.T) {
 		t.Errorf("got %s in %s, want the served role in us-west-2", sess.AccessKeyID, sess.Region)
 	}
 }
+
+func TestAmbientSessionHonoursAProfileInsideWarrenShell(t *testing.T) {
+	creds := filepath.Join(t.TempDir(), "credentials")
+	_ = os.WriteFile(creds, []byte("[work]\naws_access_key_id = AKIAWORK\naws_secret_access_key = x\n"), 0o600)
+	for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CONFIG_FILE"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", creds)
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://127.0.0.1:1/unused")
+	t.Setenv(awsexec.SessionLabelVar, "corp/Admin")
+	t.Setenv("AWS_PROFILE", "work")
+	sess, err := ambientSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.AccessKeyID != "AKIAWORK" {
+		t.Errorf("got %s, want the profile the user named", sess.AccessKeyID)
+	}
+}
