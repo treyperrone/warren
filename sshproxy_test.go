@@ -11,8 +11,8 @@ import (
 	"time"
 
 	awsint "github.com/treyperrone/warren/internal/aws"
-	"github.com/treyperrone/warren/internal/browser"
 	"github.com/treyperrone/warren/internal/awsexec"
+	"github.com/treyperrone/warren/internal/browser"
 	"github.com/treyperrone/warren/internal/credserver"
 	"github.com/treyperrone/warren/internal/sshkey"
 )
