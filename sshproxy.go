@@ -353,17 +353,32 @@ var instanceIDPattern = regexp.MustCompile(`^i-[0-9a-f]{8}([0-9a-f]{9})?$`)
 // Connect cannot push a key to a managed instance, so one could never connect this way.
 func isInstanceID(s string) bool { return instanceIDPattern.MatchString(s) }
 
+// The AWS variables the SDK puts ahead of warren's credential endpoint.
+var (
+	// chosenIdentityVars are ones a person or a startup file sets to pick an identity.
+	chosenIdentityVars = []string{"AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY"}
+	// platformIdentityVars come from the machine (EKS, ECS, a CI runner) or only complete one of
+	// the above. The SDK reads AWS_ACCESS_KEY and AWS_SECRET_KEY as aliases.
+	platformIdentityVars = []string{"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_DEFAULT_PROFILE",
+		"AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN"}
+)
+
+func unsetAll(names []string) {
+	for _, k := range names {
+		_ = os.Unsetenv(k)
+	}
+}
+
 // useServedCredentials removes every AWS setting that could outrank warren's credential endpoint
 // and fixes the region. The TUI starts ssh with a clean environment, but ssh runs its ProxyCommand
 // through $SHELL -c, and zsh (~/.zshenv) and fish (config.fish) read their startup files even
 // then: an exported AWS_PROFILE, key pair or AWS_REGION is back by the time this process starts.
 // Only on the TUI's say-so: for the user's own ssh-proxy, ambientSession decides.
 func useServedCredentials(region string) {
-	for _, k := range append(awsint.EnvKeys(), "AWS_DEFAULT_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN") {
-		if k != "AWS_CONTAINER_CREDENTIALS_FULL_URI" && k != "AWS_CONTAINER_AUTHORIZATION_TOKEN" {
-			_ = os.Unsetenv(k)
-		}
-	}
+	unsetAll(chosenIdentityVars)
+	unsetAll(platformIdentityVars)
+	_ = os.Unsetenv("AWS_DEFAULT_REGION")
 	_ = os.Setenv("AWS_REGION", region)
 }
 
@@ -374,14 +389,21 @@ func ambientSession(ctx context.Context) (*awsint.Session, error) {
 	// Only warren's own endpoint (its children carry WARREN_SESSION, and AWS_PROFILE stripped):
 	// CloudShell, ECS and EKS set the same variable, and there ~/.aws is used as the aws CLI would.
 	if label := os.Getenv(awsexec.SessionLabelVar); label != "" && os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "" {
-		// Inside `warren shell`, one of these means a different identity than the one on the
-		// label: chosen, or put back by the shell's startup file. The two can't be told apart, so
-		// stop rather than act as either. (The TUI's are gone by now: see useServedCredentials.)
-		for _, k := range []string{"AWS_PROFILE", "AWS_ACCESS_KEY_ID"} {
+		// A shell opened for a named profile, with that same profile set: one identity, no conflict.
+		if p := os.Getenv("AWS_PROFILE"); p != "" && label == "profile:"+p {
+			_ = os.Unsetenv("AWS_PROFILE")
+		}
+		// Any other means a different identity than the one on the label: chosen, or put back by
+		// the shell's startup file. The two can't be told apart, so stop rather than act as
+		// either. (The TUI's are gone by now: see useServedCredentials.)
+		for _, k := range chosenIdentityVars {
 			if os.Getenv(k) != "" {
-				return nil, fmt.Errorf("%s is set inside a warren shell for %s: unset it to connect as that role, or run this outside the warren shell", k, label)
+				return nil, fmt.Errorf("%s is set inside a warren shell for %s. To connect as that role, unset it "+
+					"(if a shell startup file such as ~/.zshenv sets it, remove it there, or put `env -u %s` before "+
+					"warren in the ProxyCommand). To use the other identity, run this outside the warren shell", k, label, k)
 			}
 		}
+		unsetAll(platformIdentityVars) // the machine's own role is not the one picked
 		// Served by warren (the TUI, warren shell): that endpoint IS the chosen role. main()
 		// strips the sentinel that hides ~/.aws from warren's children, and the SDK consults a
 		// [default] profile's keys, SSO or credential_process before a container endpoint, so

@@ -323,7 +323,8 @@ func TestServedCredentialsBeatAShellStartupFile(t *testing.T) {
 	}
 	for _, kv := range append(srv.Env(), awsexec.SessionLabelVar+"=x", "AWS_PROFILE=work", "AWS_DEFAULT_PROFILE=work",
 		"AWS_ACCESS_KEY_ID=AKIAWRONG", "AWS_SECRET_ACCESS_KEY=x", "AWS_REGION=eu-central-1",
-		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/wrong", "AWS_WEB_IDENTITY_TOKEN_FILE=/wrong", "AWS_ROLE_ARN=wrong") {
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/wrong", "AWS_WEB_IDENTITY_TOKEN_FILE=/wrong", "AWS_ROLE_ARN=wrong",
+		"AWS_ACCESS_KEY=AKIAWRONG", "AWS_SECRET_KEY=x") {
 		k, v, _ := strings.Cut(kv, "=")
 		t.Setenv(k, v)
 	}
@@ -344,10 +345,11 @@ func TestServedCredentialsBeatAShellStartupFile(t *testing.T) {
 // A profile or key pair inside `warren shell` may come from the shell's startup file, so neither
 // it nor the role on the label may be used silently.
 func TestAmbientSessionRefusesAnotherIdentityInsideWarrenShell(t *testing.T) {
-	for _, k := range []string{"AWS_PROFILE", "AWS_ACCESS_KEY_ID"} {
+	for _, k := range chosenIdentityVars {
 		t.Run(k, func(t *testing.T) {
-			t.Setenv("AWS_PROFILE", "")
-			t.Setenv("AWS_ACCESS_KEY_ID", "")
+			for _, other := range chosenIdentityVars {
+				t.Setenv(other, "")
+			}
 			t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://127.0.0.1:1/unused")
 			t.Setenv(awsexec.SessionLabelVar, "lab/ReadOnly")
 			t.Setenv(k, "work")
@@ -356,5 +358,32 @@ func TestAmbientSessionRefusesAnotherIdentityInsideWarrenShell(t *testing.T) {
 				t.Errorf("got %v, want a refusal naming %s and the role", err, k)
 			}
 		})
+	}
+}
+
+func TestAmbientSessionInWarrenShellUsesTheServedRole(t *testing.T) {
+	srv, err := credserver.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.Set(&awsint.Session{AccessKeyID: "ASIACHOSENROLE", SecretAccessKey: "s", SessionToken: "t",
+		Expires: time.Now().Add(time.Hour)})
+	for _, k := range append(append([]string{"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"}, chosenIdentityVars...), platformIdentityVars...) {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	// The profile the shell was opened for, on a machine with a role of its own.
+	for _, kv := range append(srv.Env(), awsexec.SessionLabelVar+"=profile:work", "AWS_PROFILE=work", "AWS_REGION=us-east-1",
+		"AWS_WEB_IDENTITY_TOKEN_FILE=/wrong", "AWS_ROLE_ARN=arn:aws:iam::123456789012:role/pod") {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	sess, err := ambientSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.AccessKeyID != "ASIACHOSENROLE" {
+		t.Errorf("got %s, want the role the shell was opened for", sess.AccessKeyID)
 	}
 }
