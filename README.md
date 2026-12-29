@@ -339,7 +339,8 @@ connect without a port forward:
    at once share it (each pushes it again), and the last one to close deletes it, so the next
    connection starts from a fresh key. From the TUI, each connection gets its own key in a
    private temporary directory. Nothing long-lived is needed in `~/.ssh`. (If a proxy is killed
-   outright, its key stays until the next connection to that favorite closes. That key can't log
+   outright, its key stays until the next connection to that favorite closes, or, if it ran on another
+   machine or container sharing this `~/.ssh`, until one closes 10 minutes later. That key can't log
    in on its own: Instance Connect stops accepting it 60 seconds after the last push.) One rare
    race remains: a new connection that starts in the same few milliseconds that the previous
    last connection deletes the key can fail once with `Permission denied (publickey)`; run it

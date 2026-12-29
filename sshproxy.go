@@ -357,7 +357,7 @@ func isInstanceID(s string) bool { return instanceIDPattern.MatchString(s) }
 // and fixes the region. The TUI starts ssh with a clean environment, but ssh runs its ProxyCommand
 // through $SHELL -c, and zsh (~/.zshenv) and fish (config.fish) read their startup files even
 // then: an exported AWS_PROFILE, key pair or AWS_REGION is back by the time this process starts.
-// Only on the TUI's say-so: a profile the user chose for their own ssh-proxy still counts.
+// Only on the TUI's say-so: for the user's own ssh-proxy, ambientSession decides.
 func useServedCredentials(region string) {
 	for _, k := range append(awsint.EnvKeys(), "AWS_DEFAULT_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN") {
 		if k != "AWS_CONTAINER_CREDENTIALS_FULL_URI" && k != "AWS_CONTAINER_AUTHORIZATION_TOKEN" {
@@ -373,10 +373,15 @@ func ambientSession(ctx context.Context) (*awsint.Session, error) {
 	var opts []func(*config.LoadOptions) error
 	// Only warren's own endpoint (its children carry WARREN_SESSION, and AWS_PROFILE stripped):
 	// CloudShell, ECS and EKS set the same variable, and there ~/.aws is used as the aws CLI would.
-	// A profile named inside a `warren shell` is the user's choice (the TUI's never gets here: see
-	// useServedCredentials), and with the files hidden the SDK would fail on it.
-	if os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "" && os.Getenv(awsexec.SessionLabelVar) != "" &&
-		os.Getenv("AWS_PROFILE") == "" {
+	if label := os.Getenv(awsexec.SessionLabelVar); label != "" && os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "" {
+		// Inside `warren shell`, one of these means a different identity than the one on the
+		// label: chosen, or put back by the shell's startup file. The two can't be told apart, so
+		// stop rather than act as either. (The TUI's are gone by now: see useServedCredentials.)
+		for _, k := range []string{"AWS_PROFILE", "AWS_ACCESS_KEY_ID"} {
+			if os.Getenv(k) != "" {
+				return nil, fmt.Errorf("%s is set inside a warren shell for %s: unset it to connect as that role, or run this outside the warren shell", k, label)
+			}
+		}
 		// Served by warren (the TUI, warren shell): that endpoint IS the chosen role. main()
 		// strips the sentinel that hides ~/.aws from warren's children, and the SDK consults a
 		// [default] profile's keys, SSO or credential_process before a container endpoint, so
