@@ -10,16 +10,27 @@ name: ci-failure-issue
 #
 # One open issue per workflow: a workflow that keeps failing adds a comment per run rather than a
 # new issue each day. Close the issue once it's fixed; the next failure opens a fresh one.
+#
+# It also posts to Discord when the DISCORD_WEBHOOK_URL repo secret is set (skipped when it isn't).
+# To send a test message without opening an issue: gh workflow run ci-failure-issue.yml
+# In a called workflow github.workflow and github.event_name are the caller's, so a test run is
+# recognised by the workflow name; the event would also match ci.yml dispatched on main.
 
 on:
   workflow_call:
+    secrets:
+      DISCORD_WEBHOOK_URL:
+        required: false
+  workflow_dispatch: # test message to Discord only
 
-permissions:
-  issues: write
+permissions: {}
 
 jobs:
   issue:
+    if: github.workflow != 'ci-failure-issue'
     runs-on: ubuntu-latest
+    permissions:
+      issues: write
     # Two failing runs of one workflow at once would both find no issue and both open one.
     concurrency:
       group: ci-failure-${{ github.workflow }}
@@ -56,3 +67,45 @@ jobs:
             gh issue create --title "$TITLE" --label ci-failure --body "$body" \
               || gh issue create --title "$TITLE" --body "$body"
           fi
+
+  # Its own job, so a failure to open the issue can't stop the Discord message or the reverse, and
+  # so the webhook is never in the same job as a token that can write.
+  discord:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: post to Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          REPO: ${{ github.repository }}
+          WORKFLOW: ${{ github.workflow }}
+          REF: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          WEBHOOK="$(printf %s "$WEBHOOK" | tr -d '[:space:]')"
+          if [ -z "$WEBHOOK" ]; then
+            echo "::notice::DISCORD_WEBHOOK_URL is not set, so nothing was posted to Discord"
+            exit 0
+          fi
+          # Also keeps anything odd in the secret out of the curl config below.
+          re='^https://((ptb|canary)\.)?discord(app)?\.com/api/(v[0-9]+/)?webhooks/[0-9]+/[A-Za-z0-9_-]+$'
+          if ! [[ "$WEBHOOK" =~ $re ]]; then
+            echo "::error::DISCORD_WEBHOOK_URL is not a Discord webhook URL"
+            exit 1
+          fi
+          what="**$REPO: $WORKFLOW** failed or was cancelled"
+          if [ "$WORKFLOW" = ci-failure-issue ]; then what="**$REPO**: test message, nothing is broken"; fi
+          # allowed_mentions: a ref name must not be able to ping anyone. <url> stops the link preview.
+          payload="$(jq -n --arg what "$what" --arg url "$RUN_URL" --arg ref "$REF" --arg event "$EVENT" --arg sha "$SHA" '{
+            content: "\($what)\nRun: <\($url)>\nRef: `\($ref)` (\($event))\nCommit: `\($sha[:7])`",
+            allowed_mentions: {parse: []}
+          }')"
+          # The URL is the credential, so it goes in on stdin rather than as an argument. wait=true
+          # makes Discord report a rejected message instead of accepting it silently.
+          printf 'url = "%s?wait=true"\n' "$WEBHOOK" | curl --config - --fail --silent --show-error \
+            --retry 3 --max-time 20 --output /dev/null \
+            --header 'Content-Type: application/json' --data-raw "$payload"
+          echo "posted to Discord"
