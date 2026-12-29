@@ -9,13 +9,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/ec2instanceconnect"
+
+	"github.com/treyperrone/warren/internal/awscfg"
 )
 
 // SendSSHPublicKey pushes pubKey to instanceID for osUser with EC2 Instance Connect. The
 // instance accepts it for 60 seconds, which only has to cover the SSH login itself: an
 // established session does not need the key again.
 func SendSSHPublicKey(ctx context.Context, sess *Session, instanceID, osUser, pubKey string) error {
-	cfg, err := config.LoadDefaultConfig(ctx,
+	cfg, err := awscfg.Load(ctx,
 		config.WithRegion(sess.Region),
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
 			sess.AccessKeyID, sess.SecretAccessKey, sess.SessionToken,

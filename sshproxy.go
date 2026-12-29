@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 
 	awsint "github.com/treyperrone/warren/internal/aws"
+	"github.com/treyperrone/warren/internal/awscfg"
 	"github.com/treyperrone/warren/internal/awsexec"
 	"github.com/treyperrone/warren/internal/browser"
 	"github.com/treyperrone/warren/internal/homedir"
@@ -357,7 +358,7 @@ func ambientSession(ctx context.Context) (*awsint.Session, error) {
 		// without this a stray default profile would push the key as the wrong identity.
 		opts = append(opts, config.WithSharedConfigFiles([]string{}), config.WithSharedCredentialsFiles([]string{}))
 	}
-	cfg, err := config.LoadDefaultConfig(ctx, opts...)
+	cfg, err := awscfg.Load(ctx, opts...)
 	if err != nil {
 		return nil, err
 	}
