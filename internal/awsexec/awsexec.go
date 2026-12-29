@@ -52,6 +52,11 @@ func Env(parent []string, sess *awsint.Session, credOverride ...string) []string
 	strip[SessionLabelVar] = true
 	strip["AWS_CONFIG_FILE"] = true
 	strip["AWS_SHARED_CREDENTIALS_FILE"] = true
+	// Never set here, but the SDK puts all three ahead of a credential endpoint: its aliases for
+	// the key pair, and a machine's own role (EKS, a CI runner).
+	strip["AWS_ACCESS_KEY"] = true
+	strip["AWS_SECRET_KEY"] = true
+	strip["AWS_WEB_IDENTITY_TOKEN_FILE"] = true
 
 	out := make([]string, 0, len(parent)+len(awsint.EnvKeys())+4)
 	for _, kv := range parent {

@@ -36,45 +36,14 @@ func favoriteByNickname(name string) (browser.Favorite, bool) {
 // same cadence, so a shell or long command opened this way survives the one-hour mark just
 // like one opened through the picker.
 func runFavorite(ctx context.Context, fav browser.Favorite, run invocation) int {
-	sessions, _, err := awsint.ParseConfig()
+	sess, fetch, err := favoriteSession(ctx, fav)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		return 1
-	}
-	var ssoCfg *awsint.SSOSessionConfig
-	for i := range sessions {
-		if sessions[i].StartURL == fav.StartURL {
-			ssoCfg = &sessions[i]
-			break
+		var lr loginRequiredError
+		if errors.As(err, &lr) {
+			fmt.Fprintln(os.Stderr, err)
+		} else {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		}
-	}
-	if ssoCfg == nil {
-		fmt.Fprintf(os.Stderr, "favorite %s points at %s, which no [sso-session] in ~/.aws/config uses anymore\n",
-			fav.Nickname, fav.StartURL)
-		return 1
-	}
-
-	fetch := func(ctx context.Context) (*awsint.Session, error) {
-		token, err := awsint.SilentToken(ctx, *ssoCfg)
-		if err != nil {
-			return nil, err
-		}
-		sess, err := awsint.GetRoleCredentials(ctx, *ssoCfg, token, fav.AccountID, fav.Role)
-		if err != nil {
-			return nil, err
-		}
-		sess.AccountID = fav.AccountID
-		sess.BuildLabel(fav.AccountName, fav.Role)
-		return sess, nil
-	}
-
-	sess, err := fetch(ctx)
-	if errors.Is(err, awsint.ErrLoginRequired) {
-		fmt.Fprintf(os.Stderr, "%s needs a sign-in first — run: warren login %s\n", fav.Nickname, ssoCfg.Name)
-		return 1
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 1
 	}
 
@@ -115,3 +84,52 @@ func runFavorite(ctx context.Context, fav browser.Favorite, run invocation) int 
 	}
 	return code
 }
+
+// favoriteSession resolves a favorite to live role credentials, plus the function that renews
+// them. Errors are ready to print: a missing sign-in names the `warren login` that fixes it.
+func favoriteSession(ctx context.Context, fav browser.Favorite) (*awsint.Session, func(context.Context) (*awsint.Session, error), error) {
+	sessions, _, err := awsint.ParseConfig()
+	if err != nil {
+		return nil, nil, err
+	}
+	var ssoCfg *awsint.SSOSessionConfig
+	for i := range sessions {
+		if sessions[i].StartURL == fav.StartURL {
+			ssoCfg = &sessions[i]
+			break
+		}
+	}
+	if ssoCfg == nil {
+		return nil, nil, loginRequiredError{fmt.Sprintf("favorite %s points at %s, which no [sso-session] in ~/.aws/config uses anymore",
+			fav.Nickname, fav.StartURL)}
+	}
+
+	fetch := func(ctx context.Context) (*awsint.Session, error) {
+		token, err := awsint.SilentToken(ctx, *ssoCfg)
+		if err != nil {
+			return nil, err
+		}
+		sess, err := awsint.GetRoleCredentials(ctx, *ssoCfg, token, fav.AccountID, fav.Role)
+		if err != nil {
+			return nil, err
+		}
+		sess.AccountID = fav.AccountID
+		sess.BuildLabel(fav.AccountName, fav.Role)
+		return sess, nil
+	}
+
+	sess, err := fetch(ctx)
+	if errors.Is(err, awsint.ErrLoginRequired) {
+		return nil, nil, loginRequiredError{fmt.Sprintf("%s needs a sign-in first — run: warren login %s", fav.Nickname, ssoCfg.Name)}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return sess, fetch, nil
+}
+
+// loginRequiredError is a favoriteSession failure that is already a complete instruction to the
+// user, printed as-is rather than behind an "error:" prefix.
+type loginRequiredError struct{ msg string }
+
+func (e loginRequiredError) Error() string { return e.msg }

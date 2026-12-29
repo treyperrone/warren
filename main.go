@@ -37,6 +37,11 @@ usage:
   warren login --code        force device-code for this run even with a saved browser default
   warren login --status      report token liveness without signing in; exit 0 live, 1 not
   warren creds ...           credential_process provider (see: profiles that never go stale)
+  warren ssh-proxy <favorite> | <instance-id> --key <path> [--user <u>]
+                             ssh ProxyCommand: SSH over SSM (AWS-StartSSHSession) with a key
+                             pushed by EC2 Instance Connect — ephemeral unless --key is given
+  warren ssh-config <favorite> [--user <u>] [--key <path>] [--write]
+                             print (or append to ~/.ssh/config) a Host block for ssh-proxy
   warren setup               add an [sso-session] block to ~/.aws/config
   warren version             print the version and exit
   warren help                print this message and exit
@@ -47,6 +52,7 @@ examples:
   warren shell
   warren ssm-shell i-0123456789abcdef0
   tmux new-window warren ssm-shell i-0123456789abcdef0
+  warren ssh-config my-box --write && ssh my-box
 `
 
 // mode is what to do once the picker has produced credentials.
@@ -196,6 +202,14 @@ func parseArgs() invocation {
 		// The credential_process provider: called by SDKs, not people, so it bypasses all
 		// TUI plumbing and its stdout stays pure JSON.
 		os.Exit(runCreds(context.Background(), os.Args[2:]))
+
+	case "ssh-proxy":
+		// An ssh ProxyCommand: stdin/stdout are ssh's wire, never a terminal, so this must run
+		// before anything that wants one.
+		os.Exit(runSSHProxy(context.Background(), os.Args[2:]))
+
+	case "ssh-config":
+		os.Exit(runSSHConfig(context.Background(), os.Args[2:]))
 
 	case "login":
 		// Handled here rather than through the TUI plumbing below: login needs no picker,

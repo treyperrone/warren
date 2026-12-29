@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -502,5 +503,29 @@ func TestWriteRecordDoesNotClobberForeignCacheFiles(t *testing.T) {
 	}
 	if string(after) != cliRaw {
 		t.Errorf("the CLI's cache file was modified:\n before: %s\n after:  %s", cliRaw, after)
+	}
+}
+
+func TestAwaitRefreshRaceSeesAWinnerThatWritesLate(t *testing.T) {
+	cache := fakeHome(t)
+	const url = "https://one.example.com/start"
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(200 * time.Millisecond)
+		writeCacheFile(t, cache, "fresh.json", tokenRecord{
+			StartURL: url, AccessToken: "winner-token", ExpiresAt: stamp(time.Hour),
+		})
+	}()
+	token, raced := awaitRefreshRace(context.Background(), url, "loser-token")
+	<-done
+	if !raced || token != "winner-token" {
+		t.Errorf("got %q, %v: a refresh won milliseconds later was reported as an ended session", token, raced)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, raced := awaitRefreshRace(ctx, "https://other.example.com/start", "x"); raced {
+		t.Error("raced = true with nothing cached")
 	}
 }
