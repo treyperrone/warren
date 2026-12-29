@@ -161,7 +161,7 @@ const NoName = "(no name)"
 // DescribeInstance looks up one running instance by id: a single call, where ListInstances pages
 // through the whole region. ok is false when no running instance has that id.
 func DescribeInstance(ctx context.Context, sess *Session, id string) (inst Instance, ok bool, err error) {
-	cfg, err := config.LoadDefaultConfig(ctx,
+	cfg, err := awscfg.Load(ctx,
 		config.WithRegion(sess.Region),
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
 			sess.AccessKeyID, sess.SecretAccessKey, sess.SessionToken,
