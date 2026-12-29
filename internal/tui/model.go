@@ -2337,6 +2337,7 @@ func (m *Model) buildSSHUserList() {
 	}
 	m.list.Title = "Select SSH username  •  Esc=back"
 	m.setListItems(items)
+	m.list.Select(0) // the cursor is still on the connection type's row; the default is the first
 }
 
 // connFavCandidateFor builds the favorite that would replay this connection, or nil when the
@@ -2347,7 +2348,7 @@ func (m *Model) connFavCandidateFor(instanceName, connType, sshUser string) *bro
 		instanceName == awsint.NoName { // a placeholder: replayed by name it reaches any untagged box
 		return nil
 	}
-	base := profileSlug(m.selAccount.Name, m.awsSess.RoleName) + "-" + profileSlug(instanceName, connType)
+	base := m.identitySlug() + "-" + profileSlug(instanceName, connType)
 	fav := browser.Favorite{
 		StartURL:     m.selSession.StartURL,
 		AccountID:    m.selAccount.ID,

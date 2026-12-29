@@ -463,3 +463,14 @@ func TestJoinExistingNeverRecreatesTheDirectory(t *testing.T) {
 		t.Error("recreated the TUI's deleted directory")
 	}
 }
+
+func TestAKeyBeingDeletedIsNotSomeoneElses(t *testing.T) {
+	// The last connection's cleanup lands between the two looks: key seen, then both gone.
+	looks := 0
+	if foreignKey("k", func(string) bool { looks++; return looks == 1 }) {
+		t.Error("warren's own key, deleted mid-check, was refused as someone else's")
+	}
+	if !foreignKey("k", func(p string) bool { return p == "k" }) {
+		t.Error("a key without warren's marker must be refused")
+	}
+}

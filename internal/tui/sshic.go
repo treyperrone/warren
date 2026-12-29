@@ -160,7 +160,15 @@ func (t *tailBuffer) proxyLine() string {
 			return l
 		}
 	}
-	return strings.TrimSpace(lines[len(lines)-1])
+	last := strings.TrimSpace(lines[len(lines)-1])
+	// ssh gives the server's reason ("Received disconnect from … Too many authentication
+	// failures") on the line before its closing "Disconnected from …".
+	if len(lines) > 1 && strings.HasPrefix(last, "Disconnected from") {
+		if l := strings.TrimSpace(lines[len(lines)-2]); strings.HasPrefix(l, "Received disconnect") {
+			return l
+		}
+	}
+	return last
 }
 
 // sshICArgs is the ssh command line: the ephemeral key only (IdentitiesOnly, so agent keys are
@@ -246,6 +254,7 @@ func looksLikeSSHError(line string) bool {
 		"Connection timed out", "kex_exchange_identification", "Host key verification failed",
 		"Could not resolve", "Too many authentication failures", "banner exchange",
 		"closed by remote host", "client_loop:", "Broken pipe", "Connection reset",
+		"Received disconnect", "Disconnected from", "Unable to negotiate", "Timeout, server",
 	} {
 		if strings.Contains(line, marker) {
 			return true

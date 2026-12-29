@@ -91,7 +91,7 @@ func (m *Model) buildActionList() {
 	if m.selSession != nil && m.selAccount != nil && m.awsSess != nil && m.awsSess.RoleName != "" {
 		items = append(items, item{
 			title: "Save as AWS profile",
-			desc: "append [profile " + profileSlug(m.selAccount.Name, m.awsSess.RoleName) +
+			desc: "append [profile " + m.identitySlug() +
 				"] to ~/.aws/config — credentials via `warren creds`, fresh on every use, for any AWS tool",
 			value: actionSaveProfile,
 		})
@@ -109,7 +109,7 @@ func (m *Model) buildActionList() {
 			items = append(items, item{
 				title: "☆ Add to favorites",
 				desc: "pin to the top of the picker; usable from the CLI as: warren exec " +
-					profileSlug(m.selAccount.Name, m.awsSess.RoleName) + " -- <cmd>",
+					m.identitySlug() + " -- <cmd>",
 				value: actionFavAdd,
 			})
 		}
@@ -149,7 +149,7 @@ func (m *Model) selectAction(val string) tea.Cmd {
 			AccountName: m.selAccount.Name,
 			Role:        m.awsSess.RoleName,
 		}
-		fav.Nickname = browser.UniqueNickname(profileSlug(m.selAccount.Name, m.awsSess.RoleName), fav)
+		fav.Nickname = browser.UniqueNickname(m.identitySlug(), fav)
 		if err := browser.AddFavorite(fav); err != nil {
 			m.err = err
 			return nil
@@ -173,7 +173,7 @@ func (m *Model) selectAction(val string) tea.Cmd {
 		return m.fetchS3Buckets()
 
 	case actionSaveProfile:
-		name := profileSlug(m.selAccount.Name, m.awsSess.RoleName)
+		name := m.identitySlug()
 		err := awsint.AddCredentialProcessProfile(name, m.selSession.Name, m.selAccount.ID, m.awsSess.RoleName)
 		if err != nil {
 			m.err = err
@@ -226,6 +226,17 @@ func (m *Model) startCredsShell() tea.Cmd {
 	return tea.ExecProcess(m.wrapWithHeader(cmd, "AWS CLI"), func(error) tea.Msg {
 		return msgCredsShellDone{}
 	})
+}
+
+// identitySlug is profileSlug for the current account and role. An account name with no ASCII
+// letters or digits slugs to nothing, which would leave a name starting with "-" that every
+// command reads as a flag, so the account id stands in for it.
+func (m *Model) identitySlug() string {
+	name := profileSlug(m.selAccount.Name, m.awsSess.RoleName)
+	if strings.HasPrefix(name, "-") {
+		name = profileSlug(m.selAccount.ID, m.awsSess.RoleName)
+	}
+	return name
 }
 
 // profileSlug builds a config-safe profile name from what the user already recognises: the

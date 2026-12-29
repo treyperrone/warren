@@ -104,13 +104,25 @@ func Join(path string) (*Conn, error) { return join(path, true) }
 // would leave a key nobody cleans up.
 func JoinExisting(path string) (*Conn, error) { return join(path, false) }
 
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// foreignKey reports whether path is a key without warren's marker. It is asked without the lock,
+// so another connection may be deleting the key and then its marker (or creating the marker and
+// then the key) between the two looks. Someone's own key gives the same answer every time.
+func foreignKey(path string, exists func(string) bool) bool {
+	for i := 0; i < 3; i++ {
+		if !exists(path) || exists(path+ownedSuffix) {
+			return false
+		}
+	}
+	return true
+}
+
 func join(path string, mkdir bool) (*Conn, error) {
 	// Before creating the lock and registrations beside it: a path holding someone's own key
 	// is refused without leaving files next to it. (Push checks again under the lock.)
-	if _, err := os.Stat(path); err == nil {
-		if _, err := os.Stat(path + ownedSuffix); err != nil {
-			return nil, fmt.Errorf("refusing to use %s: it exists and is not a key warren made", path)
-		}
+	if foreignKey(path, fileExists) {
+		return nil, fmt.Errorf("refusing to use %s: it exists and is not a key warren made", path)
 	}
 	if mkdir {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

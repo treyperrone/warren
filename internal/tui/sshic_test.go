@@ -247,3 +247,51 @@ func TestExit255BeforeTheBridgeIsAFailure(t *testing.T) {
 		t.Error("ssh failing before any session was reported as a finished session")
 	}
 }
+
+func TestExit255WithSSHsOwnFinalLines(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	e255 := exec.Command("sh", "-c", "exit 255").Run()
+	reason := "Received disconnect from UNKNOWN port 65535:2: Too many authentication failures"
+	for out, want := range map[string]string{
+		reason + "\r\nDisconnected from UNKNOWN port 65535\r\n":                           reason,
+		"Disconnected from UNKNOWN port 65535\n":                                          "Disconnected from UNKNOWN port 65535",
+		"Unable to negotiate with UNKNOWN port 65535: no matching host key type found.\n": "Unable to negotiate with UNKNOWN port 65535: no matching host key type found.",
+		"Timeout, server i-0abc not responding.\n":                                        "Timeout, server i-0abc not responding.",
+	} {
+		tail := &tailBuffer{max: 4096}
+		_, _ = tail.Write([]byte(out))
+		if err := sshFailure(e255, tail.proxyLine(), true); err == nil || err.Error() != want {
+			t.Errorf("%q: got %v, want %q", out, err, want)
+		}
+	}
+}
+
+func TestSSHUserListStartsOnTheFirstRow(t *testing.T) {
+	m := platformListModel(t)
+	m.selInstance = &awsint.Instance{ID: "i-0abc", Name: "box", Tags: map[string]string{sshUserTag: "kali"}}
+	m.buildConnTypeList()
+	for i, it := range m.list.Items() {
+		if it.(item).value == connSSHIC {
+			m.list.Select(i)
+		}
+	}
+	_ = m.selectConnType(connSSHIC)
+	if got := m.list.SelectedItem().(item).value; got != "kali" {
+		t.Errorf("the highlighted user is %q, want the ssh-user tag's", got)
+	}
+}
+
+func TestIdentitySlugNeverStartsWithADash(t *testing.T) {
+	m := modelWithSSOSession(t)
+	m.awsSess = &awsint.Session{RoleName: "AdminRole"}
+	m.selAccount = &awsint.Account{ID: "123456789012", Name: "開発"}
+	if got := m.identitySlug(); got != "123456789012-adminrole" {
+		t.Errorf("got %q", got)
+	}
+	m.selAccount.Name = "Corp Lab"
+	if got := m.identitySlug(); got != "corp-lab-adminrole" {
+		t.Errorf("got %q", got)
+	}
+}
